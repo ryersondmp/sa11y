@@ -1514,6 +1514,18 @@ test.describe('Sa11y Unit Tests', () => {
     expect(issue2).toBe(true);
   });
 
+  test('Input with aria-labelledby referencing IDs with CSS-special characters', async () => {
+    const ids = [
+      'nothing-input-aria-labelledby-css-special-chars',
+      'nothing-input-aria-labelledby-css-special-chars-colon',
+      'nothing-input-aria-labelledby-css-special-chars-bracket',
+    ];
+    for (const id of ids) {
+      const issue = await noAnnotation(page, id);
+      expect.soft(issue, id).toBe(true);
+    }
+  });
+
   /* **************** */
   /* Embedded content */
   /* **************** */
