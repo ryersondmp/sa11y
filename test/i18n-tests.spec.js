@@ -25,6 +25,7 @@ import Sa11yLangPl from '../src/lang/pl.js';
 import Sa11yLangPtBR from '../src/lang/ptBR.js';
 import Sa11yLangPtPT from '../src/lang/ptPT.js';
 import Sa11yLangRo from '../src/lang/ro.js';
+import Sa11yLangRu from '../src/lang/ru.js';
 import Sa11yLangSk from '../src/lang/sk.js';
 import Sa11yLangSl from '../src/lang/sl.js';
 import Sa11yLangSv from '../src/lang/sv.js';
@@ -63,6 +64,7 @@ test.describe('Sa11y i18n tests', () => {
       { lang: 'PTBR', obj: Sa11yLangPtBR },
       { lang: 'PTPT', obj: Sa11yLangPtPT },
       { lang: 'RO', obj: Sa11yLangRo },
+      { lang: 'RU', obj: Sa11yLangRu },
       { lang: 'SK', obj: Sa11yLangSk },
       { lang: 'SL', obj: Sa11yLangSl },
       { lang: 'SV', obj: Sa11yLangSv },
