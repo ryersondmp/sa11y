@@ -1948,6 +1948,7 @@
       }
       contrastAttrSelector = base.join(",");
     }
+    const matchesContrastExclusion = ($el) => $el.matches(contrastAttrSelector);
     let _pageTextComputed = false;
     let _pageTextValue = null;
     let _readabilityComputed = false;
@@ -2149,7 +2150,7 @@
         if ($el.matches(nestedSources)) Found.NestedComponents.push($el);
         if (!contrastExcludedTags.has(tag)) {
           if (!getCachedClosest($el, contrastAncestorSelector)) {
-            if (!contrastAttrSelector || !$el.matches(contrastAttrSelector)) {
+            if (!matchesContrastExclusion($el)) {
               Found.Contrast.push($el);
             }
           }
@@ -2244,7 +2245,7 @@
         }
         if (!contrastExcludedTags.has(tag)) {
           if (!getCachedClosest($el, contrastAncestorSelector)) {
-            if (!contrastAttrSelector || !$el.matches(contrastAttrSelector)) {
+            if (!matchesContrastExclusion($el)) {
               Found.Contrast.push($el);
             }
           }
@@ -2275,6 +2276,7 @@
     return {
       initializeElements,
       initializeFilterElements,
+      matchesContrastExclusion,
       Found,
       initializeAnnotations,
       Annotations: Annotations2

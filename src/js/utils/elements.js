@@ -45,6 +45,7 @@ const Elements = (function myElements() {
     }
     contrastAttrSelector = base.join(',');
   }
+  const matchesContrastExclusion = ($el) => $el.matches(contrastAttrSelector);
 
   // Lazy getters for expensive computations:
   let _pageTextComputed = false;
@@ -294,7 +295,7 @@ const Elements = (function myElements() {
       // Cross-cutting: Contrast (tiered exclusion).
       if (!contrastExcludedTags.has(tag)) {
         if (!Utils.getCachedClosest($el, contrastAncestorSelector)) {
-          if (!contrastAttrSelector || !$el.matches(contrastAttrSelector)) {
+          if (!matchesContrastExclusion($el)) {
             Found.Contrast.push($el);
           }
         }
@@ -414,7 +415,7 @@ const Elements = (function myElements() {
       // Contrast (same tiered exclusion as full init)
       if (!contrastExcludedTags.has(tag)) {
         if (!Utils.getCachedClosest($el, contrastAncestorSelector)) {
-          if (!contrastAttrSelector || !$el.matches(contrastAttrSelector)) {
+          if (!matchesContrastExclusion($el)) {
             Found.Contrast.push($el);
           }
         }
@@ -454,6 +455,7 @@ const Elements = (function myElements() {
   return {
     initializeElements,
     initializeFilterElements,
+    matchesContrastExclusion,
     Found,
     initializeAnnotations,
     Annotations,
