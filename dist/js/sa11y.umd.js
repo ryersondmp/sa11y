@@ -7421,6 +7421,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
       }
     }
     Elements.Found.Svg.forEach(($el) => {
+      if (Elements.matchesContrastExclusion($el)) return;
       const generalWarning = { $el, type: "svg-warning" };
       const background = getBackground($el, Constants.Global.shadowDetection);
       const hasBackground = background !== "unsupported" && background.type !== "image";
@@ -7514,6 +7515,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     });
     Elements.Found.Inputs.forEach(($el) => {
       if ($el.placeholder && $el.placeholder.length !== 0) {
+        if (Elements.matchesContrastExclusion($el)) return;
         const placeholder = getCachedStyle($el, "::placeholder");
         const pColor = convertToRGBA(placeholder.getPropertyValue("color"));
         const pSize = parseFloat(placeholder.fontSize);
