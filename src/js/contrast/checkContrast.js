@@ -148,7 +148,7 @@ export default function checkContrast() {
 
   // Iterate through all SVGs on the page, separately.
   Elements.Found.Svg.forEach(($el) => {
-    if (Elements.matchesContrastExclusion($el)) return;
+    if (Elements.matchesContrastExclusion($el) || Utils.svgDrawsNothing($el)) return;
 
     const generalWarning = { $el, type: 'svg-warning' };
 

@@ -1,6 +1,6 @@
 /*!
       * Sa11y, the accessibility quality assurance assistant.
-      * @version 5.2.1
+      * @version 5.2.2
       * @author Adam Chaboryk
       * @license GPL-2.0-or-later
       * @copyright © 2020 - 2026 Toronto Metropolitan University.
@@ -1823,6 +1823,10 @@ function validateLang(code, displayLangCode) {
   }
   return { valid: /^[a-z]{2,3}(-[a-z]{4})?(-[a-z]{2,4})?$/i.test(norm) };
 }
+function svgDrawsNothing(svg) {
+  const { width, height } = svg.getBoundingClientRect();
+  return width === 0 || height === 0 || !svg.querySelector(":scope > :not(defs, symbol, title, desc, style, script, metadata)");
+}
 const Utils = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.defineProperty({
   __proto__: null,
   addPulse,
@@ -1878,6 +1882,7 @@ const Utils = /* @__PURE__ */ Object.freeze(/* @__PURE__ */ Object.definePropert
   stripAllSpecialCharacters,
   stripBidiControls,
   supportsAnchorPositioning,
+  svgDrawsNothing,
   trapFocus,
   truncateString,
   validateLang
@@ -2306,7 +2311,7 @@ ${JSON.stringify(State.option)}
 
 ## Details
 - **URL:** ${url2}
-- **Version:** ${"5.2.1"}
+- **Version:** ${"5.2.2"}
 
 ## Comments
 `;
@@ -2323,7 +2328,7 @@ ${JSON.stringify(State.option)}
       this.error.stack,
       document.createElement("br"),
       document.createElement("br"),
-      `Version: ${"5.2.1"}`,
+      `Version: ${"5.2.2"}`,
       document.createElement("br"),
       `URL: ${url2}`,
       document.createElement("br"),
@@ -7419,7 +7424,7 @@ function checkContrast() {
     }
   }
   Elements.Found.Svg.forEach(($el) => {
-    if (Elements.matchesContrastExclusion($el)) return;
+    if (Elements.matchesContrastExclusion($el) || svgDrawsNothing($el)) return;
     const generalWarning = { $el, type: "svg-warning" };
     const background = getBackground($el, Constants.Global.shadowDetection);
     const hasBackground = background !== "unsupported" && background.type !== "image";
@@ -8664,12 +8669,8 @@ function checkDeveloper() {
         "graphics-symbol"
       ].map((role) => `[role="${role}"]`)
     ].join(", ");
-    const drawsNothing = (svg) => {
-      const { width, height } = svg.getBoundingClientRect();
-      return width === 0 || height === 0 || !svg.querySelector(":scope > :not(defs, symbol, title, desc, style, script, metadata)");
-    };
     Elements.Found.Svg.forEach((element) => {
-      if (isPresentational(element) || hasAriaHiddenAncestor(element) || isElementHidden(element) || getCachedClosest(element.parentElement, svgContainerSelector) || drawsNothing(element) || computeAccessibleName(element).trim()) {
+      if (isPresentational(element) || hasAriaHiddenAncestor(element) || isElementHidden(element) || getCachedClosest(element.parentElement, svgContainerSelector) || svgDrawsNothing(element) || computeAccessibleName(element).trim()) {
         return;
       }
       pushResult({
@@ -8970,7 +8971,7 @@ class ControlPanel extends HTMLElement {
     const container = document.createElement("div");
     container.setAttribute("id", "container");
     container.setAttribute("role", "region");
-    container.setAttribute("data-sa11y-version", "5.2.1");
+    container.setAttribute("data-sa11y-version", "5.2.2");
     container.setAttribute("lang", Lang._("LANG_CODE"));
     container.setAttribute("aria-label", Lang._("CONTAINER_LABEL"));
     container.setAttribute("dir", Constants.Global.langDirection);

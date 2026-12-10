@@ -1429,6 +1429,7 @@ test.describe('Sa11y Unit Tests', () => {
   test('Contrast exclusions apply to SVGs and placeholders', async () => {
     const placeholderContrast = 'Placeholder text within this input does not have enough contrast';
     expect(await noAnnotation(page, 'nothing-contrast-svg')).toBe(true);
+    expect(await noAnnotation(page, 'nothing-svg-12')).toBe(true);
     expect(await checkTooltip(page, 'nothing-contrast-placeholder', placeholderContrast)).toBe(
       false,
     );
@@ -1456,7 +1457,7 @@ test.describe('Sa11y Unit Tests', () => {
       'warning-svg-9',
       'warning-svg-10',
       'warning-svg-11',
-      'warning-svg-12',
+      // 'warning-svg-12',
       'warning-svg-13',
       'warning-svg-14',
       'warning-svg-15',
