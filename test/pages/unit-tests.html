@@ -1782,6 +1782,31 @@
       </div>
     </div>
 
+    <h4>Ignore SVG and placeholder contrast via prop</h4>
+    <style>
+      .placeholder-contrast-test::placeholder {
+        color: #ccc;
+        opacity: 1;
+      }
+    </style>
+    <div id="nothing-contrast-svg" style="background: #fff;">
+      <svg class="contrast-ignore" aria-hidden="true" width="24" height="24">
+        <circle cx="12" cy="12" r="10" fill="#ccc" />
+      </svg>
+    </div>
+    <div id="nothing-contrast-placeholder" class="contrast-ignore">
+      <label>
+        First name
+        <input class="placeholder-contrast-test" placeholder="Jane" style="color: #222; background: #fff;">
+      </label>
+    </div>
+    <div id="error-contrast-placeholder">
+      <label>
+        Last name
+        <input class="placeholder-contrast-test" placeholder="Doe" style="color: #222; background: #fff;">
+      </label>
+    </div>
+
     <h2>SVG contrast</h2>
     <h3>Simple SVGs</h3>
     <h4>SVG with good contrast</h4>

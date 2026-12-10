@@ -18,6 +18,7 @@ Lang.addI18n(Sa11yLangEn.strings);
 const sa11y = new Sa11y({
   unitTestMode: true, // THIS MUST BE ENABLED FOR NPM RUN TEST!
   headerIgnore: '#nothing-ignore-this-heading *, .ignore-this-heading',
+  contrastIgnore: '.sr-only, .contrast-ignore',
   autoDetectShadowComponents: true,
   linkIgnoreSpan: '.sr-only-example',
   linkIgnoreStrings: ['(External link)'],

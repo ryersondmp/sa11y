@@ -1944,6 +1944,7 @@ const Elements = (function myElements() {
     }
     contrastAttrSelector = base.join(",");
   }
+  const matchesContrastExclusion = ($el) => $el.matches(contrastAttrSelector);
   let _pageTextComputed = false;
   let _pageTextValue = null;
   let _readabilityComputed = false;
@@ -2145,7 +2146,7 @@ const Elements = (function myElements() {
       if ($el.matches(nestedSources)) Found.NestedComponents.push($el);
       if (!contrastExcludedTags.has(tag)) {
         if (!getCachedClosest($el, contrastAncestorSelector)) {
-          if (!contrastAttrSelector || !$el.matches(contrastAttrSelector)) {
+          if (!matchesContrastExclusion($el)) {
             Found.Contrast.push($el);
           }
         }
@@ -2240,7 +2241,7 @@ const Elements = (function myElements() {
       }
       if (!contrastExcludedTags.has(tag)) {
         if (!getCachedClosest($el, contrastAncestorSelector)) {
-          if (!contrastAttrSelector || !$el.matches(contrastAttrSelector)) {
+          if (!matchesContrastExclusion($el)) {
             Found.Contrast.push($el);
           }
         }
@@ -2271,6 +2272,7 @@ const Elements = (function myElements() {
   return {
     initializeElements,
     initializeFilterElements,
+    matchesContrastExclusion,
     Found,
     initializeAnnotations,
     Annotations: Annotations2
@@ -7417,6 +7419,7 @@ function checkContrast() {
     }
   }
   Elements.Found.Svg.forEach(($el) => {
+    if (Elements.matchesContrastExclusion($el)) return;
     const generalWarning = { $el, type: "svg-warning" };
     const background = getBackground($el, Constants.Global.shadowDetection);
     const hasBackground = background !== "unsupported" && background.type !== "image";
@@ -7510,6 +7513,7 @@ function checkContrast() {
   });
   Elements.Found.Inputs.forEach(($el) => {
     if ($el.placeholder && $el.placeholder.length !== 0) {
+      if (Elements.matchesContrastExclusion($el)) return;
       const placeholder = getCachedStyle($el, "::placeholder");
       const pColor = convertToRGBA(placeholder.getPropertyValue("color"));
       const pSize = parseFloat(placeholder.fontSize);
