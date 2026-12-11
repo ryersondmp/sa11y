@@ -341,24 +341,13 @@ export default function checkDeveloper() {
       ].map((role) => `[role="${role}"]`),
     ].join(', ');
 
-    // Sprite sheets and other SVGs that draw nothing: no rendered size (including those hidden
-    // with width="0" height="0" rather than display: none), or only definitions as children.
-    const drawsNothing = (svg) => {
-      const { width, height } = svg.getBoundingClientRect();
-      return (
-        width === 0 ||
-        height === 0 ||
-        !svg.querySelector(':scope > :not(defs, symbol, title, desc, style, script, metadata)')
-      );
-    };
-
     Elements.Found.Svg.forEach((element) => {
       if (
         Utils.isPresentational(element) ||
         Utils.hasAriaHiddenAncestor(element) ||
         Utils.isElementHidden(element) ||
         Utils.getCachedClosest(element.parentElement, svgContainerSelector) ||
-        drawsNothing(element) ||
+        Utils.svgDrawsNothing(element) ||
         computeAccessibleName(element).trim()
       ) {
         return;

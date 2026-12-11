@@ -1707,3 +1707,21 @@ export function validateLang(code, displayLangCode) {
   // Regex fallback for pre-2021 browsers.
   return { valid: /^[a-z]{2,3}(-[a-z]{4})?(-[a-z]{2,4})?$/i.test(norm) };
 }
+
+/**
+ * Determines whether an SVG has no visible drawable content.
+ *
+ * This includes SVGs with no rendered dimensions and SVGs whose only direct
+ * children are non-rendering definitions or descriptive elements.
+ *
+ * @param {SVGElement} svg - The SVG element to inspect.
+ * @returns {boolean} True when the SVG draws nothing.
+ */
+export function svgDrawsNothing(svg) {
+  const { width, height } = svg.getBoundingClientRect();
+  return (
+    width === 0 ||
+    height === 0 ||
+    !svg.querySelector(':scope > :not(defs, symbol, title, desc, style, script, metadata)')
+  );
+}

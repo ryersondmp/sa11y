@@ -148,6 +148,8 @@ export default function checkContrast() {
 
   // Iterate through all SVGs on the page, separately.
   Elements.Found.Svg.forEach(($el) => {
+    if (Elements.matchesContrastExclusion($el) || Utils.svgDrawsNothing($el)) return;
+
     const generalWarning = { $el, type: 'svg-warning' };
 
     // Get background.
@@ -296,6 +298,8 @@ export default function checkContrast() {
   // Check contrast of all placeholder elements.
   Elements.Found.Inputs.forEach(($el) => {
     if ($el.placeholder && $el.placeholder.length !== 0) {
+      if (Elements.matchesContrastExclusion($el)) return;
+
       const placeholder = Utils.getCachedStyle($el, '::placeholder');
       const pColor = convertToRGBA(placeholder.getPropertyValue('color'));
       const pSize = parseFloat(placeholder.fontSize);
