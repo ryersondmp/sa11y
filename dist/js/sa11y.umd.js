@@ -910,6 +910,10 @@
       return [fragment];
     }
   }
+  function isSamePageBookmark(link) {
+    const [fragment] = getFragmentIds(link, window.location);
+    return Boolean(fragment) && !/^[/!]/.test(fragment);
+  }
   function getReferencedDuplicateIds(scope, exclude = "") {
     if (!scope?.querySelectorAll) return [];
     const elementsById = /* @__PURE__ */ new Map();
@@ -943,7 +947,9 @@
         if (value) for (const id of value.trim().split(/\s+/)) referenced.add(id);
       }
     }
-    return duplicates.filter(([id]) => referenced.has(id)).flatMap(([, group]) => group.slice(1)).sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    return duplicates.filter(([id]) => referenced.has(id)).flatMap(([, group]) => group.slice(1).map((element) => ({ element, group }))).sort(
+      (a, b) => a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+    );
   }
   function isPresentational($el) {
     if (!$el || typeof $el.getAttribute !== "function") return false;
@@ -1696,9 +1702,8 @@
     }
     return visibleText.length !== 0 && !accName.toLowerCase().includes(visibleText);
   }
-  function standardizeHref($el) {
-    let href = $el.getAttribute("href");
-    href = removeWhitespace(href).toLowerCase();
+  function standardizeHref($el, url2 = $el.getAttribute("href")) {
+    let href = removeWhitespace(url2).toLowerCase();
     if (href.endsWith("/")) {
       href = href.slice(0, -1);
     }
@@ -1864,6 +1869,7 @@
     isInert,
     isNegativeTabindex,
     isPresentational,
+    isSamePageBookmark,
     isScreenReaderOnly,
     isScrollable,
     isVisibleTextInAccName,
@@ -7026,7 +7032,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     return null;
   };
   function checkLinkText() {
-    const seen = {};
+    const linksByName = /* @__PURE__ */ new Map();
     let anchorNames = null;
     const hasNamedAnchor = (name) => {
       if (!anchorNames) {
@@ -7243,21 +7249,31 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         }
       }
       if (strippedLinkText.length !== 0) {
-        if (seen[strippedLinkText] && !seen[href]) {
-          const ignored = isHiddenAndUnfocusable($el);
-          const hasAttributes = $el.hasAttribute("role") || isDisabled($el);
-          const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
-          if (!hasAttributes && !ignored) {
+        const ignored = isHiddenAndUnfocusable($el) || $el.hasAttribute("role") || isDisabled($el) || // Footnotes and "next section" links reuse a name by design.
+        isSamePageBookmark($el);
+        if (!ignored) {
+          const destination = standardizeHref(
+            $el,
+            typeof $el.href === "string" ? $el.href : void 0
+          );
+          if (!linksByName.has(strippedLinkText)) {
+            linksByName.set(strippedLinkText, { destinations: /* @__PURE__ */ new Set(), elements: [] });
+          }
+          const { destinations, elements } = linksByName.get(strippedLinkText);
+          const isNewDestination = !destinations.has(destination);
+          destinations.add(destination);
+          elements.push($el);
+          if (isNewDestination && destinations.size > 1) {
+            const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
             logResult({
               test: "LINK_IDENTICAL_NAME",
               args: [textContentIgnoredStrings, linkText],
               content: Lang._("LINK_IDENTICAL_NAME") + (condition ? `<hr> ${Lang._("ACC_NAME")}` : `<hr> ${Lang._("LINK_TEXT")}`) + Lang._("LINK_TIP"),
-              dismiss: strippedLinkText
+              dismiss: strippedLinkText,
+              // Shared by the group's results; complete once every link is read.
+              relatedElements: elements
             });
           }
-        } else {
-          seen[strippedLinkText] = href;
-          seen[href] = true;
         }
         if (targetBlank && !fileTypeMatch && !containsNewWindowPhrases) {
           const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
@@ -8524,13 +8540,16 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
       ];
       const exclude = Constants.Exclusions.Container.join(", ");
       scopes.forEach((scope) => {
-        getReferencedDuplicateIds(scope, exclude).forEach(($el) => {
+        getReferencedDuplicateIds(scope, exclude).forEach(({ element: $el, group }) => {
           pushResult({
             test: "DUPLICATE_ID",
             element: $el,
             args: [$el.id],
             dismiss: `${$el.id}${$el.textContent}`,
-            developer: true
+            developer: true,
+            relatedElements: group,
+            // List what each element says; where links go is not the problem.
+            relatedList: "text"
           });
         });
       });

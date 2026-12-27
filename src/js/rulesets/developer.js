@@ -138,13 +138,16 @@ export default function checkDeveloper() {
     ];
     const exclude = Constants.Exclusions.Container.join(', ');
     scopes.forEach((scope) => {
-      Utils.getReferencedDuplicateIds(scope, exclude).forEach(($el) => {
+      Utils.getReferencedDuplicateIds(scope, exclude).forEach(({ element: $el, group }) => {
         pushResult({
           test: 'DUPLICATE_ID',
           element: $el,
           args: [$el.id],
           dismiss: `${$el.id}${$el.textContent}`,
           developer: true,
+          relatedElements: group,
+          // List what each element says; where links go is not the problem.
+          relatedList: 'text',
         });
       });
     });

@@ -106,7 +106,7 @@ test.describe('Sa11y utils', () => {
           container.innerHTML = html;
           document.body.append(container);
           try {
-            return u.getReferencedDuplicateIds(container, exclude).map((el) => el.id);
+            return u.getReferencedDuplicateIds(container, exclude).map(({ element }) => element.id);
           } finally {
             container.remove();
           }
@@ -147,7 +147,7 @@ test.describe('Sa11y utils', () => {
           <a href="#">Top</a>`;
         document.body.append(container);
         try {
-          return u.getReferencedDuplicateIds(container).map((el) => el.id);
+          return u.getReferencedDuplicateIds(container).map(({ element }) => element.id);
         } finally {
           container.remove();
         }
@@ -170,12 +170,35 @@ test.describe('Sa11y utils', () => {
         }
         document.body.append(container);
         try {
-          return u.getReferencedDuplicateIds(container).map((el) => el.id);
+          return u.getReferencedDuplicateIds(container).map(({ element }) => element.id);
         } finally {
           container.remove();
         }
       });
       expect(result).toEqual(['say-"hi"', 'back\\slash']);
+    });
+
+    test('each result includes the whole group sharing its id, in document order', async () => {
+      const result = await withUtils((u) => {
+        const container = document.createElement('div');
+        container.innerHTML = `
+          <a href="#one">One</a><a href="#two">Two</a>
+          <i id="one" class="1a"></i><i id="two" class="2a"></i>
+          <i id="two" class="2b"></i><i id="one" class="1b"></i><i id="one" class="1c"></i>`;
+        document.body.append(container);
+        try {
+          return u
+            .getReferencedDuplicateIds(container)
+            .map(({ element, group }) => [element.className, group.map((el) => el.className)]);
+        } finally {
+          container.remove();
+        }
+      });
+      expect(result).toEqual([
+        ['2b', ['2a', '2b']],
+        ['1b', ['1a', '1b', '1c']],
+        ['1c', ['1a', '1b', '1c']],
+      ]);
     });
 
     test('ignores ids in excluded containers; shadow roots are separate scopes', async () => {
