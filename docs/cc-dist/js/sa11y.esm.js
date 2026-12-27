@@ -943,7 +943,9 @@ function getReferencedDuplicateIds(scope, exclude = "") {
       if (value) for (const id of value.trim().split(/\s+/)) referenced.add(id);
     }
   }
-  return duplicates.filter(([id]) => referenced.has(id)).flatMap(([, group]) => group.slice(1)).sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+  return duplicates.filter(([id]) => referenced.has(id)).flatMap(([, group]) => group.slice(1).map((element) => ({ element, group }))).sort(
+    (a, b) => a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+  );
 }
 function isPresentational($el) {
   if (!$el || typeof $el.getAttribute !== "function") return false;
@@ -8534,13 +8536,16 @@ function checkDeveloper() {
     ];
     const exclude = Constants.Exclusions.Container.join(", ");
     scopes.forEach((scope) => {
-      getReferencedDuplicateIds(scope, exclude).forEach(($el) => {
+      getReferencedDuplicateIds(scope, exclude).forEach(({ element: $el, group }) => {
         pushResult({
           test: "DUPLICATE_ID",
           element: $el,
           args: [$el.id],
           dismiss: `${$el.id}${$el.textContent}`,
-          developer: true
+          developer: true,
+          relatedElements: group,
+          // List what each element says; where links go is not the problem.
+          relatedList: "text"
         });
       });
     });

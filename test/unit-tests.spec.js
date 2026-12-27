@@ -1346,6 +1346,25 @@ test.describe('Sa11y Unit Tests', () => {
     }
   });
 
+  test('Duplicate ID results list every element sharing the id', async () => {
+    const results = await page.evaluate(() =>
+      window.sa11yCheckComplete.results
+        .filter((result) => result.test === 'DUPLICATE_ID')
+        .map(({ element, relatedElements }) => ({
+          isElement: element instanceof Element,
+          // The flagged element is never the first, which is the one references resolve to.
+          position: relatedElements?.indexOf(element) ?? -1,
+          sameId: relatedElements?.every((related) => related.id === element.id) ?? false,
+        })),
+    );
+    expect(results.length).toBeGreaterThan(0);
+    for (const { isElement, position, sameId } of results) {
+      expect(isElement).toBe(true);
+      expect(position).toBeGreaterThan(0);
+      expect(sameId).toBe(true);
+    }
+  });
+
   test('Duplicate ID within the Shadow DOM', async () => {
     const shadow = await page.evaluate(async () => {
       const shadowTest = document.querySelector('shadow-test-duplicate-id').shadowRoot;

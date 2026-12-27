@@ -180,8 +180,9 @@ export function isSamePageBookmark(link) {
  * shadow root separately. A scope does not include the contents of shadow roots inside it.
  * @param {Element|ShadowRoot} scope - The tree to check.
  * @param {string} [exclude] - Selector for elements whose ids are ignored.
- * @returns {Element[]} The second and later elements with each referenced duplicate id, in
- *   document order (the first one is the element references resolve to).
+ * @returns {{element: Element, group: Element[]}[]} The second and later elements with each
+ *   referenced duplicate id, in document order. `group` holds every element with that id, also in
+ *   document order; the first one is the element references resolve to.
  */
 export function getReferencedDuplicateIds(scope, exclude = '') {
   if (!scope?.querySelectorAll) return [];
@@ -227,8 +228,10 @@ export function getReferencedDuplicateIds(scope, exclude = '') {
 
   return duplicates
     .filter(([id]) => referenced.has(id))
-    .flatMap(([, group]) => group.slice(1))
-    .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    .flatMap(([, group]) => group.slice(1).map((element) => ({ element, group })))
+    .sort((a, b) =>
+      a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+    );
 }
 
 /**
