@@ -127,7 +127,7 @@ const idReferenceListAttributes = [
  * Returns the ids a same-page link points to: the fragment, plus its percent-decoded form (the
  * browser tries both). Links to another page, and empty fragments, return no ids.
  * @param {Element} link - An <a> or <area> element with an href.
- * @param {URL} pageUrl - The current page URL.
+ * @param {URL | Location} pageUrl - The current page URL.
  * @returns {string[]} Candidate ids.
  */
 function getFragmentIds(link, pageUrl) {
@@ -157,6 +157,17 @@ function getFragmentIds(link, pageUrl) {
   } catch {
     return [fragment];
   }
+}
+
+/**
+ * Whether a link jumps to a bookmark on the current page. A bare "#" (placeholder) and
+ * "#/path" or "#!path" (single-page app routes) are not bookmarks.
+ * @param {Element} link - An <a> or <area> element with an href.
+ * @returns {boolean} True if the link points to a same-page bookmark.
+ */
+export function isSamePageBookmark(link) {
+  const [fragment] = getFragmentIds(link, window.location);
+  return Boolean(fragment) && !/^[/!]/.test(fragment);
 }
 
 /**

@@ -360,7 +360,11 @@ export default function checkLinkText() {
     // Links with identical accessible names have equivalent purpose.
     if (strippedLinkText.length !== 0) {
       const ignored =
-        Utils.isHiddenAndUnfocusable($el) || $el.hasAttribute('role') || Utils.isDisabled($el);
+        Utils.isHiddenAndUnfocusable($el) ||
+        $el.hasAttribute('role') ||
+        Utils.isDisabled($el) ||
+        // Footnotes and "next section" links reuse a name by design.
+        Utils.isSamePageBookmark($el);
       if (!ignored) {
         // Resolved, so that a relative and an absolute URL to one page match.
         const destination = Utils.standardizeHref(

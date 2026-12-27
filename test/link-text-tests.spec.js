@@ -66,4 +66,30 @@ test.describe('Links with identical names', () => {
       <a id="builtin" href="https://example.com/c">constructor</a>`);
     expect(result).toEqual([]);
   });
+
+  test('Ignores bookmarks on the same page', async () => {
+    const { pathname, search } = new URL(page.url());
+    const result = await flagged(`
+      <p id="ref1">A point <a id="down" href="#note1">[ft1]</a></p>
+      <p id="note1"><a id="up" href="#ref1">[ft1]</a> A footnote.</p>
+      <a id="next-one" href="#ref1">Next section</a>
+      <a id="next-two" href="#note1">Next section</a>
+      <a id="full-url" href="${pathname}${search}#ref1">Overview</a>
+      <a id="fragment" href="#note1">Overview</a>
+      <a id="bookmark" href="#ref1">Turtles</a>
+      <a id="page" href="https://example.com/turtles">Turtles</a>`);
+    expect(result).toEqual([]);
+  });
+
+  test('Flags bookmarks on other pages, and app routes', async () => {
+    const result = await flagged(`
+      <a id="page-a" href="/other#a">Billing</a>
+      <a id="page-b" href="/other#b">Billing</a>
+      <a id="route-a" href="#/settings">Preferences</a>
+      <a id="route-b" href="#/account">Preferences</a>`);
+    expect(result).toEqual([
+      ['page-b', 'page-a page-b'],
+      ['route-b', 'route-a route-b'],
+    ]);
+  });
 });

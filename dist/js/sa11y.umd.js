@@ -910,6 +910,10 @@
       return [fragment];
     }
   }
+  function isSamePageBookmark(link) {
+    const [fragment] = getFragmentIds(link, window.location);
+    return Boolean(fragment) && !/^[/!]/.test(fragment);
+  }
   function getReferencedDuplicateIds(scope, exclude = "") {
     if (!scope?.querySelectorAll) return [];
     const elementsById = /* @__PURE__ */ new Map();
@@ -1863,6 +1867,7 @@
     isInert,
     isNegativeTabindex,
     isPresentational,
+    isSamePageBookmark,
     isScreenReaderOnly,
     isScrollable,
     isVisibleTextInAccName,
@@ -7242,7 +7247,8 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         }
       }
       if (strippedLinkText.length !== 0) {
-        const ignored = isHiddenAndUnfocusable($el) || $el.hasAttribute("role") || isDisabled($el);
+        const ignored = isHiddenAndUnfocusable($el) || $el.hasAttribute("role") || isDisabled($el) || // Footnotes and "next section" links reuse a name by design.
+        isSamePageBookmark($el);
         if (!ignored) {
           const destination = standardizeHref(
             $el,
