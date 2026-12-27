@@ -1692,9 +1692,8 @@ function isVisibleTextInAccName($el, accName, exclusions = [], linkIgnoreStrings
   }
   return visibleText.length !== 0 && !accName.toLowerCase().includes(visibleText);
 }
-function standardizeHref($el) {
-  let href = $el.getAttribute("href");
-  href = removeWhitespace(href).toLowerCase();
+function standardizeHref($el, url2 = $el.getAttribute("href")) {
+  let href = removeWhitespace(url2).toLowerCase();
   if (href.endsWith("/")) {
     href = href.slice(0, -1);
   }
@@ -7022,7 +7021,7 @@ const checkStopWords = (textContent, stopWordsSet, stripStrings) => {
   return null;
 };
 function checkLinkText() {
-  const seen = {};
+  const linksByName = /* @__PURE__ */ new Map();
   let anchorNames = null;
   const hasNamedAnchor = (name) => {
     if (!anchorNames) {
@@ -7239,21 +7238,30 @@ function checkLinkText() {
       }
     }
     if (strippedLinkText.length !== 0) {
-      if (seen[strippedLinkText] && !seen[href]) {
-        const ignored = isHiddenAndUnfocusable($el);
-        const hasAttributes = $el.hasAttribute("role") || isDisabled($el);
-        const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
-        if (!hasAttributes && !ignored) {
+      const ignored = isHiddenAndUnfocusable($el) || $el.hasAttribute("role") || isDisabled($el);
+      if (!ignored) {
+        const destination = standardizeHref(
+          $el,
+          typeof $el.href === "string" ? $el.href : void 0
+        );
+        if (!linksByName.has(strippedLinkText)) {
+          linksByName.set(strippedLinkText, { destinations: /* @__PURE__ */ new Set(), elements: [] });
+        }
+        const { destinations, elements } = linksByName.get(strippedLinkText);
+        const isNewDestination = !destinations.has(destination);
+        destinations.add(destination);
+        elements.push($el);
+        if (isNewDestination && destinations.size > 1) {
+          const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
           logResult({
             test: "LINK_IDENTICAL_NAME",
             args: [textContentIgnoredStrings, linkText],
             content: Lang._("LINK_IDENTICAL_NAME") + (condition ? `<hr> ${Lang._("ACC_NAME")}` : `<hr> ${Lang._("LINK_TEXT")}`) + Lang._("LINK_TIP"),
-            dismiss: strippedLinkText
+            dismiss: strippedLinkText,
+            // Shared by the group's results; complete once every link is read.
+            relatedElements: elements
           });
         }
-      } else {
-        seen[strippedLinkText] = href;
-        seen[href] = true;
       }
       if (targetBlank && !fileTypeMatch && !containsNewWindowPhrases) {
         const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();

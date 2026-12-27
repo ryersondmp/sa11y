@@ -1488,9 +1488,8 @@ export function isVisibleTextInAccName($el, accName, exclusions = [], linkIgnore
  * @param {HTMLElement} $el - The element from which to retrieve the href attribute.
  * @returns {string} - The standardized href.
  */
-export function standardizeHref($el) {
-  let href = $el.getAttribute('href');
-  href = removeWhitespace(href).toLowerCase();
+export function standardizeHref($el, url = $el.getAttribute('href')) {
+  let href = removeWhitespace(url).toLowerCase();
 
   // Remove trailing slash if it exists.
   if (href.endsWith('/')) {
