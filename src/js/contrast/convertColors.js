@@ -1,19 +1,30 @@
 const maxCacheSize = 500;
 const colorCache = new Map();
 
-// Persistent canvas for fallback/complex parsing.
+// Legacy comma syntax, which is how getComputedStyle returns sRGB colours.
+const legacyRgbPattern =
+  /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+(?:e[+-]?\d+)?)\s*)?\)$/i;
+const hexPattern = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
+// Alpha of a modern colour function, e.g. `/ 0.15)`, `/ 50%)` or `/ none)`.
+const alphaPattern = /\s*\/\s*(?:(\d*\.?\d+(?:e[+-]?\d+)?)(%?)|none)\s*\)$/i;
+
+/**
+ * Single persistent canvas pixel, used to let the browser convert colours we do not parse.
+ * It is always sRGB: contrast formulas expect sRGB values, so wide gamut colours (display-p3,
+ * rec2020) have to be converted, not read back in their own colour space.
+ */
 let sharedContext = null;
-function getSharedContext(colorSpace = 'srgb') {
+function getSharedContext() {
   if (!sharedContext) {
+    let canvas;
     if (typeof OffscreenCanvas !== 'undefined') {
-      const canvas = new OffscreenCanvas(1, 1);
-      sharedContext = canvas.getContext('2d', { colorSpace, willReadFrequently: true });
+      canvas = new OffscreenCanvas(1, 1);
     } else {
-      const canvas = document.createElement('canvas');
+      canvas = document.createElement('canvas');
       canvas.width = 1;
       canvas.height = 1;
-      sharedContext = canvas.getContext('2d', { willReadFrequently: true });
     }
+    sharedContext = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
   }
   return sharedContext;
 }
@@ -27,69 +38,78 @@ function setCache(key, value) {
   colorCache.set(key, value);
 }
 
+const clamp = (value, max) => Math.min(Math.max(value, 0), max);
+
+function parseHex(color) {
+  let hex = color.slice(1);
+  if (hex.length < 6) hex = hex.replace(/./g, '$&$&');
+  const channel = (start) => parseInt(hex.slice(start, start + 2), 16);
+  return [channel(0), channel(2), channel(4), hex.length === 8 ? channel(6) / 255 : 1];
+}
+
+/**
+ * Set the fill colour. A canvas silently ignores colours it cannot parse and keeps the previous
+ * one, so try over two different colours: if neither is replaced, the colour was rejected.
+ */
+function setFillStyle(ctx, color) {
+  return ['#000000', '#ffffff'].some((sentinel) => {
+    ctx.fillStyle = sentinel;
+    ctx.fillStyle = color;
+    return ctx.fillStyle !== sentinel;
+  });
+}
+
+function convertWithCanvas(color) {
+  const ctx = getSharedContext();
+  if (!ctx) return 'unsupported';
+
+  // Paint the colour as opaque and attach its alpha afterwards. A canvas stores 8-bit
+  // premultiplied values, so reading back a colour with low alpha loses most of its precision.
+  const alphaMatch = color.match(alphaPattern);
+  const opaqueColor = alphaMatch ? color.replace(alphaPattern, ')') : color;
+  if (!setFillStyle(ctx, opaqueColor)) return 'unsupported';
+
+  // Without clearing, a translucent colour would be painted on top of the previous colour.
+  ctx.clearRect(0, 0, 1, 1);
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b, pixelAlpha] = ctx.getImageData(0, 0, 1, 1).data;
+
+  let alpha = pixelAlpha / 255;
+  if (alphaMatch) {
+    const value = parseFloat(alphaMatch[1] ?? 0);
+    alpha = clamp(alphaMatch[2] ? value / 100 : value, 1);
+  }
+  return [r, g, b, alpha];
+}
+
+function parseColor(color) {
+  if (hexPattern.test(color)) return parseHex(color);
+
+  const rgb = color.match(legacyRgbPattern);
+  if (rgb) {
+    const [r, g, b] = rgb.slice(1, 4).map((value) => clamp(Math.round(parseFloat(value)), 255));
+    return [r, g, b, rgb[4] === undefined ? 1 : clamp(parseFloat(rgb[4]), 1)];
+  }
+
+  return convertWithCanvas(color);
+}
+
 /**
  * Convert colour string to RGBA format.
  * @param {string} color The colour string to convert.
- * @param {number} opacity The computed opacity of the element (0 to 1).
- * @returns Returns colour in rgba format with alpha value.
+ * @param {number} opacity Opacity to multiply the colour's alpha by (0 to 1).
+ * @returns {number[]|string} sRGB colour in [R,G,B,A] format, or 'unsupported' if the browser
+ * cannot parse it. Do not modify the returned array: it is shared through the cache.
  */
 export function convertToRGBA(color, opacity = 1) {
-  const cacheKey = `${color}_${opacity}`;
+  if (typeof color !== 'string') return 'unsupported';
 
-  // 1. Cache Hit
-  if (colorCache.has(cacheKey)) {
-    return colorCache.get(cacheKey);
+  let result = colorCache.get(color);
+  if (result === undefined) {
+    result = parseColor(color);
+    setCache(color, result);
   }
 
-  let r;
-  let g;
-  let b;
-  let a = 1;
-
-  // 2. Fast Path: Hex
-  if (color.startsWith('#')) {
-    const hex = color.slice(1);
-    const len = hex.length;
-    if (len === 3) {
-      r = parseInt(hex[0] + hex[0], 16);
-      g = parseInt(hex[1] + hex[1], 16);
-      b = parseInt(hex[2] + hex[2], 16);
-    } else {
-      r = parseInt(hex.substring(0, 2), 16);
-      g = parseInt(hex.substring(2, 4), 16);
-      b = parseInt(hex.substring(4, 6), 16);
-    }
-  }
-
-  // 3. Fast Path: RGB/RGBA
-  else if (color.startsWith('rgb')) {
-    const values = color.match(/[\d.]+/g);
-    if (values) {
-      r = parseInt(values[0], 10);
-      g = parseInt(values[1], 10);
-      b = parseInt(values[2], 10);
-      a = values[3] !== undefined ? parseFloat(values[3]) : 1;
-    }
-  }
-
-  // 4. Fallback Path: Canvas for CSS Names (e.g., "rebeccapurple") or P3
-  else {
-    const colorSpace = color.startsWith('color(display-p3') ? 'display-p3' : 'srgb';
-    const ctx = getSharedContext(colorSpace);
-    if (!ctx || color.startsWith('color(rec2020')) return 'unsupported';
-
-    ctx.fillStyle = color;
-    ctx.fillRect(0, 0, 1, 1);
-    const imageData = ctx.getImageData(0, 0, 1, 1);
-    [r, g, b, a] = imageData.data;
-    a = a / 255;
-  }
-
-  // 5. Apply opacity.
-  const finalAlpha = opacity < 1 ? Number((a * opacity).toFixed(2)) : a;
-  const result = [r, g, b, finalAlpha];
-
-  // 6. Store in managed cache.
-  setCache(cacheKey, result);
-  return result;
+  if (result === 'unsupported' || !(opacity < 1)) return result;
+  return [result[0], result[1], result[2], result[3] * opacity];
 }

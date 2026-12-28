@@ -127,7 +127,7 @@ const idReferenceListAttributes = [
  * Returns the ids a same-page link points to: the fragment, plus its percent-decoded form (the
  * browser tries both). Links to another page, and empty fragments, return no ids.
  * @param {Element} link - An <a> or <area> element with an href.
- * @param {URL} pageUrl - The current page URL.
+ * @param {URL | Location} pageUrl - The current page URL.
  * @returns {string[]} Candidate ids.
  */
 function getFragmentIds(link, pageUrl) {
@@ -160,6 +160,17 @@ function getFragmentIds(link, pageUrl) {
 }
 
 /**
+ * Whether a link jumps to a bookmark on the current page. A bare "#" (placeholder) and
+ * "#/path" or "#!path" (single-page app routes) are not bookmarks.
+ * @param {Element} link - An <a> or <area> element with an href.
+ * @returns {boolean} True if the link points to a same-page bookmark.
+ */
+export function isSamePageBookmark(link) {
+  const [fragment] = getFragmentIds(link, window.location);
+  return Boolean(fragment) && !/^[/!]/.test(fragment);
+}
+
+/**
  * Finds duplicate ids that something refers to, where the reference may resolve to the wrong
  * element: label[for], ARIA id references (aria-labelledby, aria-describedby, etc.) and same-page
  * links. References are matched exactly, never as substrings, so id="play" is not considered
@@ -169,8 +180,9 @@ function getFragmentIds(link, pageUrl) {
  * shadow root separately. A scope does not include the contents of shadow roots inside it.
  * @param {Element|ShadowRoot} scope - The tree to check.
  * @param {string} [exclude] - Selector for elements whose ids are ignored.
- * @returns {Element[]} The second and later elements with each referenced duplicate id, in
- *   document order (the first one is the element references resolve to).
+ * @returns {{element: Element, group: Element[]}[]} The second and later elements with each
+ *   referenced duplicate id, in document order. `group` holds every element with that id, also in
+ *   document order; the first one is the element references resolve to.
  */
 export function getReferencedDuplicateIds(scope, exclude = '') {
   if (!scope?.querySelectorAll) return [];
@@ -216,8 +228,10 @@ export function getReferencedDuplicateIds(scope, exclude = '') {
 
   return duplicates
     .filter(([id]) => referenced.has(id))
-    .flatMap(([, group]) => group.slice(1))
-    .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    .flatMap(([, group]) => group.slice(1).map((element) => ({ element, group })))
+    .sort((a, b) =>
+      a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+    );
 }
 
 /**
@@ -1488,9 +1502,8 @@ export function isVisibleTextInAccName($el, accName, exclusions = [], linkIgnore
  * @param {HTMLElement} $el - The element from which to retrieve the href attribute.
  * @returns {string} - The standardized href.
  */
-export function standardizeHref($el) {
-  let href = $el.getAttribute('href');
-  href = removeWhitespace(href).toLowerCase();
+export function standardizeHref($el, url = $el.getAttribute('href')) {
+  let href = removeWhitespace(url).toLowerCase();
 
   // Remove trailing slash if it exists.
   if (href.endsWith('/')) {

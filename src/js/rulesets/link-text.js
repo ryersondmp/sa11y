@@ -38,7 +38,8 @@ const checkStopWords = (textContent, stopWordsSet, stripStrings) => {
 
 // Main check link text function.
 export default function checkLinkText() {
-  const seen = {};
+  // Links grouped by accessible name: name → { destinations, elements }.
+  const linksByName = new Map();
 
   // Values of every a[name] on the page, collected once on first use. Looking each one up
   // with querySelector rescanned the whole document for every unresolved same-page link.
@@ -358,11 +359,28 @@ export default function checkLinkText() {
 
     // Links with identical accessible names have equivalent purpose.
     if (strippedLinkText.length !== 0) {
-      if (seen[strippedLinkText] && !seen[href]) {
-        const ignored = Utils.isHiddenAndUnfocusable($el);
-        const hasAttributes = $el.hasAttribute('role') || Utils.isDisabled($el);
-        const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
-        if (!hasAttributes && !ignored) {
+      const ignored =
+        Utils.isHiddenAndUnfocusable($el) ||
+        $el.hasAttribute('role') ||
+        Utils.isDisabled($el) ||
+        // Footnotes and "next section" links reuse a name by design.
+        Utils.isSamePageBookmark($el);
+      if (!ignored) {
+        // Resolved, so that a relative and an absolute URL to one page match.
+        const destination = Utils.standardizeHref(
+          $el,
+          typeof $el.href === 'string' ? $el.href : undefined,
+        );
+        if (!linksByName.has(strippedLinkText)) {
+          linksByName.set(strippedLinkText, { destinations: new Set(), elements: [] });
+        }
+        const { destinations, elements } = linksByName.get(strippedLinkText);
+        const isNewDestination = !destinations.has(destination);
+        destinations.add(destination);
+        elements.push($el);
+        // Flag the first link to each destination after the first.
+        if (isNewDestination && destinations.size > 1) {
+          const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
           logResult({
             test: 'LINK_IDENTICAL_NAME',
             args: [textContentIgnoredStrings, linkText],
@@ -371,11 +389,10 @@ export default function checkLinkText() {
               (condition ? `<hr> ${Lang._('ACC_NAME')}` : `<hr> ${Lang._('LINK_TEXT')}`) +
               Lang._('LINK_TIP'),
             dismiss: strippedLinkText,
+            // Shared by the group's results; complete once every link is read.
+            relatedElements: elements,
           });
         }
-      } else {
-        seen[strippedLinkText] = href;
-        seen[href] = true;
       }
 
       // Link opens in new tab without warning.
