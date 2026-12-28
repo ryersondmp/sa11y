@@ -137,7 +137,8 @@ function getLayerOpacity(node) {
 /**
  * Get the opacity an element is painted with: its own, multiplied by that of every ancestor.
  * @param {Element} $el - The element to check.
- * @param {Boolean} shadowDetection - Whether to traverse shadow DOM.
+ * @param {Boolean} shadowDetection - Whether to follow slotted content through its <slot>.
+ * Shadow roots always continue to their host, as its opacity and background still apply.
  * @returns {number} - Opacity above 0 and up to 1.
  */
 export function getEffectiveOpacity($el, shadowDetection) {
@@ -178,7 +179,8 @@ const resolveCurrentColor = (bgImage, styles) =>
  * accounting for slotted content, shadow DOM boundaries, and utilizing a WeakMap cache.
  * Does not account for opacity: use `resolveContrastColors` for the colours as painted.
  * @param {HTMLElement} $el - The DOM element from which to start searching for the background.
- * @param {Boolean} shadowDetection - Whether to traverse shadow DOM.
+ * @param {Boolean} shadowDetection - Whether to follow slotted content through its <slot>.
+ * Shadow roots always continue to their host, as its opacity and background still apply.
  * @returns {string|Array|Object} - The background color in RGBA format, or object if image.
  */
 export function getBackground($el, shadowDetection) {
@@ -423,7 +425,8 @@ function compositeWithOpacity($el, color, opacity, shadowDetection) {
  * gradients, and the opacity of the element and its ancestors.
  * @param {Element} $el - The element to check.
  * @param {number[]|string} color - Its text colour from `convertToRGBA`, without its opacity.
- * @param {Boolean} shadowDetection - Whether to traverse shadow DOM.
+ * @param {Boolean} shadowDetection - Whether to follow slotted content through its <slot>.
+ * Shadow roots always continue to their host, as its opacity and background still apply.
  * @returns {{ color, background, opacity: number, pairs: (Array|null|undefined) }} - Colours and
  * effective opacity. Colours are 'unsupported' if unknown. If `background` is an image, `pairs`
  * has the `{ color, background }` to check for every gradient stop, or null if unknown.
