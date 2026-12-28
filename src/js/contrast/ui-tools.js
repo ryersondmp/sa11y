@@ -155,7 +155,7 @@ export function initializeContrastTools(container, contrastDetails) {
       const value = contrastValue.ratio;
       ratio.textContent = Contrast.displayAPCAValue(value);
       const fontArray = fontLookupAPCA(value).slice(1);
-      const nonTextPasses = value >= 45 && fontArray[0] >= 0 && fontArray[0] <= 777;
+      const nonTextPasses = Math.abs(value) >= 45 && fontArray[0] >= 0 && fontArray[0] <= 777;
       let passes;
 
       switch (type) {
@@ -167,7 +167,7 @@ export function initializeContrastTools(container, contrastDetails) {
           break;
         }
         default: {
-          const minFontSize = fontArray[Math.floor(fontWeight / 100) - 1];
+          const minFontSize = fontArray[Contrast.getFontWeightIndex(fontWeight)];
           passes = currentFontSize >= minFontSize;
           toggleBadges(elementsToToggle, passes);
           good.hidden = !passes;

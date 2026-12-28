@@ -3,10 +3,19 @@ import Elements from '../utils/elements';
 import Lang from '../utils/lang';
 import * as Utils from '../utils/utils';
 import * as Contrast from './utils';
-import { alphaBlend } from './apca';
 import { convertToRGBA } from './convertColors';
 import { State } from '../core/state';
 import { pushResult } from '../utils/pushResult';
+
+// Colour that text is painted with: -webkit-text-fill-color overrides color.
+const getTextColor = (style) =>
+  style.getPropertyValue('-webkit-text-fill-color') || style.getPropertyValue('color');
+
+// Opacity properties are always numbers once computed, but may be missing.
+const parseOpacity = (value) => {
+  const opacity = parseFloat(value);
+  return Number.isNaN(opacity) ? 1 : opacity;
+};
 
 /**
  * Rulesets: Contrast
@@ -43,9 +52,9 @@ export default function checkContrast() {
     const style = Utils.getCachedStyle($el);
 
     // Early exit for hidden elements.
-    const opacity = parseFloat(style.opacity);
+    const ownOpacity = parseFloat(style.opacity);
     const fontSize = parseFloat(style.fontSize);
-    if (opacity === 0 || fontSize === 0 || Utils.isElementHidden($el)) continue;
+    if (ownOpacity === 0 || fontSize === 0 || Utils.isElementHidden($el)) continue;
     if (Utils.isScreenReaderOnly($el)) continue;
 
     // Disabled elements.
@@ -62,10 +71,17 @@ export default function checkContrast() {
     if (!checkInputs && !/[\p{L}\p{N}]/u.test(text)) continue;
 
     // Expensive calculations only after we know the element is visible and has content.
-    const color = convertToRGBA(style.color, opacity);
-    const getFontWeight = style.fontWeight;
-    const fontWeight = Contrast.normalizeFontWeight(getFontWeight);
-    const background = Contrast.getBackground($el, shadowDetection);
+    const textColor = convertToRGBA(getTextColor(style));
+
+    // Skip if foreground text is transparent.
+    if (textColor[3] === 0) continue;
+
+    const fontWeight = Contrast.normalizeFontWeight(style.fontWeight);
+    const { color, background, opacity, pairs } = Contrast.resolveContrastColors(
+      $el,
+      textColor,
+      shadowDetection,
+    );
     const isLargeText = fontSize >= 24 || (fontSize >= 18.67 && fontWeight >= 700);
 
     // Handle unsupported colour spaces.
@@ -83,30 +99,16 @@ export default function checkContrast() {
       continue;
     }
 
-    // Skip if foreground text is transparent.
-    if (color && color[3] === 0) continue;
-
     // Process background images and gradients.
     if (background.type === 'image') {
-      let extractColours = Contrast.extractColorFromString(background.value);
-
-      // Composite each gradient stop: translucent stops onto the colour behind the
-      // gradient (`base`), then any translucent background colour of a descendant
-      // (`overlay`) on top of the stop.
-      if ((background.base || background.overlay) && extractColours?.length) {
-        extractColours = extractColours.map((stop) => {
-          let composited = background.base ? alphaBlend([...stop], background.base) : stop;
-          if (background.overlay) composited = alphaBlend([...background.overlay], composited);
-          return composited;
-        });
-      }
+      // Check every gradient stop. Unknown colours need manual review.
       const hasFailure =
-        !extractColours ||
-        extractColours.some((gradientStop) =>
+        !pairs ||
+        pairs.some((pair) =>
           Contrast.checkElementContrast(
             $el,
-            color,
-            gradientStop,
+            pair.color,
+            pair.background,
             fontSize,
             fontWeight,
             opacity,
@@ -153,7 +155,11 @@ export default function checkContrast() {
     const generalWarning = { $el, type: 'svg-warning' };
 
     // Get background.
-    const background = Contrast.getBackground($el, Constants.Global.shadowDetection);
+    const { background, opacity } = Contrast.resolveContrastColors(
+      $el,
+      [0, 0, 0, 0],
+      shadowDetection,
+    );
     const hasBackground = background !== 'unsupported' && background.type !== 'image';
 
     // Process simple SVGs with a single shape.
@@ -183,7 +189,7 @@ export default function checkContrast() {
     // If simple SVG (single path) or complex SVG with same colour.
     if ((shapes.length === 1 || allSameColour) && complex.length === 0) {
       const style = Utils.getCachedStyle(shapes[0]);
-      const { fill, stroke, strokeWidth, opacity } = style;
+      const { fill, stroke, strokeWidth } = style;
 
       // Get computed stroke width/convert % to number.
       let strokePx = 0;
@@ -200,51 +206,38 @@ export default function checkContrast() {
 
       // Threshold is arbitrary/not WCAG. Smaller threshold for smaller SVGs.
       const threshold = Math.min(width, height) < 50 ? 1 : 3;
-      const hasStroke = stroke && strokePx >= threshold && stroke !== 'none';
 
-      // Get resolved fill colour.
-      const hasFill = fill && fill !== 'none' && !fill.startsWith('url(');
-      const resolvedFill =
-        fill === 'currentColor'
-          ? convertToRGBA(Utils.getCachedStyle(shapes[0]).color, opacity)
-          : convertToRGBA(fill, opacity);
-
-      // Get resolved stroke colour.
+      // Resolve a fill or stroke. Returns null if it does not draw anything.
+      const resolvePaint = (paint, paintOpacity) => {
+        if (!paint || paint === 'none') return null;
+        // Gradients and patterns, which can also be defined outside of this SVG.
+        if (paint.startsWith('url(')) return 'unsupported';
+        const paintColor = convertToRGBA(
+          paint.toLowerCase() === 'currentcolor' ? style.color : paint,
+          parseOpacity(paintOpacity) * parseOpacity(style.opacity),
+        );
+        if (paintColor[3] === 0) return null;
+        return Contrast.resolveContrastColors($el, paintColor, shadowDetection).color;
+      };
+      const resolvedFill = resolvePaint(fill, style.fillOpacity);
       const resolvedStroke =
-        stroke === 'currentColor'
-          ? convertToRGBA(Utils.getCachedStyle(shapes[0]).color, opacity)
-          : convertToRGBA(stroke, opacity);
+        strokePx >= threshold ? resolvePaint(stroke, style.strokeOpacity) : null;
+      const hasFill = resolvedFill !== null;
+      const hasStroke = resolvedStroke !== null;
 
       // If supported colours and has background, we can calculate contrast.
       const supported = ![resolvedFill, resolvedStroke].includes('unsupported');
       if (supported && hasBackground) {
         let contrastValue;
-        let fillPasses = false;
-        let strokePasses = false;
-
-        if (hasFill) {
-          contrastValue = Contrast.calculateContrast(
-            resolvedFill,
-            background,
-            State.option.contrastAlgorithm,
-          );
-          fillPasses =
-            State.option.contrastAlgorithm === 'APCA'
-              ? contrastValue.ratio >= 45
-              : contrastValue.ratio >= 3;
-        }
-
-        if (hasStroke) {
-          contrastValue = Contrast.calculateContrast(
-            resolvedStroke,
-            background,
-            State.option.contrastAlgorithm,
-          );
-          strokePasses =
-            State.option.contrastAlgorithm === 'APCA'
-              ? contrastValue.ratio >= 45
-              : contrastValue.ratio >= 3;
-        }
+        const passes = (paintColor) => {
+          contrastValue = Contrast.calculateContrast(paintColor, background, contrastAlgorithm);
+          // APCA values are negative for light colours on dark backgrounds.
+          return contrastAlgorithm === 'APCA'
+            ? Math.abs(contrastValue.ratio) >= 45
+            : contrastValue.ratio >= 3;
+        };
+        const fillPasses = hasFill && passes(resolvedFill);
+        const strokePasses = hasStroke && passes(resolvedStroke);
 
         // Calculate contrast of both stroke and fill.
         const failsBoth = hasFill && hasStroke && !fillPasses && !strokePasses;
@@ -255,8 +248,8 @@ export default function checkContrast() {
         if (failsBoth || failsFill || failsStroke) {
           // Get hex values.
           const bgHex = Contrast.getHex(background);
-          const fillHex = Contrast.getHex(resolvedFill);
-          const strokeHex = Contrast.getHex(resolvedStroke);
+          const fillHex = hasFill && Contrast.getHex(resolvedFill);
+          const strokeHex = hasStroke && Contrast.getHex(resolvedStroke);
 
           // Ignore if foreground equals background.
           if ((fillHex === bgHex && !hasStroke) || (strokeHex === bgHex && !hasFill)) {
@@ -266,11 +259,12 @@ export default function checkContrast() {
           // Push an error for simple SVGs.
           contrastResults.push({
             $el,
-            ratio: Contrast.ratioToDisplay(contrastValue.ratio, State.option.contrastAlgorithm),
+            ratio: Contrast.ratioToDisplay(contrastValue.ratio, contrastAlgorithm),
             color: contrastValue.blendedColor,
             type: 'svg-error',
             isLargeText: true, // To push a suggested colour (3:1).
             background,
+            opacity: opacity * parseOpacity(style.opacity),
           });
         }
       } else {
@@ -301,27 +295,32 @@ export default function checkContrast() {
       if (Elements.matchesContrastExclusion($el)) return;
 
       const placeholder = Utils.getCachedStyle($el, '::placeholder');
-      const pColor = convertToRGBA(placeholder.getPropertyValue('color'));
+      const pOpacity = parseOpacity(placeholder.opacity);
+      const pTextColor = convertToRGBA(getTextColor(placeholder), pOpacity);
+      if (pTextColor[3] === 0) return;
+
       const pSize = parseFloat(placeholder.fontSize);
       const pWeight = Contrast.normalizeFontWeight(placeholder.fontWeight);
-      const pBackground = Contrast.getBackground($el, Constants.Global.shadowDetection);
-      const pOpacity = parseFloat(placeholder.opacity);
+      const { color, background, opacity } = Contrast.resolveContrastColors(
+        $el,
+        pTextColor,
+        shadowDetection,
+      );
 
-      // Placeholder has background image.
-      if (pColor === 'unsupported') {
+      if (color === 'unsupported' || background === 'unsupported') {
         // Unsupported colour
         contrastResults.push({ $el, type: 'placeholder-unsupported' });
-      } else if (pBackground.type === 'image') {
-        // There will already be a warning.
+      } else if (background.type === 'image') {
+        // Placeholder has background image. There will already be a warning.
       } else {
         const result = Contrast.checkElementContrast(
           $el,
-          pColor,
-          pBackground,
+          color,
+          background,
           pSize,
           pWeight,
-          pOpacity,
-          State.option.contrastAlgorithm,
+          opacity * pOpacity,
+          contrastAlgorithm,
         );
         if (result) {
           result.type = 'placeholder';
