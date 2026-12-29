@@ -90,7 +90,10 @@ export default async function checkPageLanguage() {
   const start = performance.now();
   // Hard return if neither page language checks are enabled or if feature not supported.
   if (!State.option.langOfPartsPlugin) return;
+  const { runId } = State;
   if (!(await getLanguageDetector())) return;
+  // Results of an old check must not be added to those of a newer one.
+  if (State.runId !== runId) return;
   if (!State.option.langOfPartsCache) Utils.store.removeItem(STORAGE_KEY);
 
   // Check validity of declared page language.
@@ -330,8 +333,8 @@ export default async function checkPageLanguage() {
     }
   }
 
-  // Non-cached result.
-  if (test) {
+  // Non-cached result, unless a newer check started during detection.
+  if (test && State.runId === runId) {
     // Supplementary tip if message has an associated element.
     const wrapper = document.createElement('div');
     wrapper.append(content, ' ', Lang.sprintf('LANG_TIP'));

@@ -18,7 +18,7 @@ import { createAlert } from '../interface/alert';
 /*  Update results array.                                      */
 /* *********************************************************** */
 export default async function updateResults() {
-  const { option } = State;
+  const { option, runId } = State;
 
   // Ignore by test key
   const ignoreByTest = option.ignoreByTest || {};
@@ -111,6 +111,9 @@ export default async function updateResults() {
       item.issueLabel = mapLabel[item.type];
     }),
   );
+
+  // A newer check started while waiting for the digests. It will show its own results.
+  if (State.runId !== runId) return;
 
   // 3. Update interface (if not headless mode))
   if (!option.headless) syncUI();

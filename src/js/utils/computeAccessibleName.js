@@ -46,11 +46,15 @@ export const computeAriaLabel = (element, recursing = false) => {
 
   const labelledBy = element.getAttribute('aria-labelledby');
   if (!recursing && labelledBy) {
+    // An id refers to an element in the same tree: the document the element is in (not this one
+    // if the content is in an iframe) or its shadow root. A detached element has neither.
+    const tree = element.getRootNode();
+    const scope = tree.getElementById ? tree : element.ownerDocument;
     return labelledBy
       .split(/\s+/)
       .filter((id) => id.trim()) // Exclude empty IDs.
       .map((id) => {
-        const targetElement = document.querySelector(`#${CSS.escape(id)}`);
+        const targetElement = scope.getElementById(id);
         return targetElement ? computeAccessibleName(targetElement, '', 1) : '';
       })
       .join(' ');

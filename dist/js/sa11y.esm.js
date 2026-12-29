@@ -23,6 +23,9 @@ const defaultOptions = {
   linkIgnore: "",
   linkIgnoreSpan: "",
   linkIgnoreStrings: [],
+  // Called as (id, link) when the target of a same-page link is not on the page. Return true if
+  // the host knows it exists, e.g. an editor that does not print ids until the page is saved.
+  inPageTargetExists: null,
   paragraphIgnore: "table p",
   ignoreContentOutsideRoots: false,
   ignoreByTest: {
@@ -73,6 +76,13 @@ const defaultOptions = {
   contrastAlgorithm: "AA",
   // AA, AAA, APCA
   // Other plugins
+  // With 'listen', add results when `sa11y-custom-checks` fires, then dispatch `sa11y-resume`
+  // within `delayCustomCheck` ms. Later answers are ignored. If your checks are asynchronous,
+  // echo the run ID, so that an answer to an earlier check is ignored too:
+  //   document.addEventListener('sa11y-custom-checks', async ({ detail: { runId } }) => {
+  //     // ...
+  //     document.dispatchEvent(new CustomEvent('sa11y-resume', { detail: { runId } }));
+  //   });
   customChecks: false,
   formLabelsPlugin: true,
   embeddedContentPlugin: true,
@@ -294,7 +304,9 @@ const State = {
     finished: 0
   },
   dismissedResults: [],
-  start: 0
+  start: 0,
+  // Goes up with every check. Not reset, or an old check could be mistaken for a new one.
+  runId: 0
 };
 const resetState = () => {
   State.results = [];
@@ -3962,8 +3974,10 @@ const computeAriaLabel = (element, recursing = false) => {
   }
   const labelledBy = element.getAttribute("aria-labelledby");
   if (!recursing && labelledBy) {
+    const tree = element.getRootNode();
+    const scope = tree.getElementById ? tree : element.ownerDocument;
     return labelledBy.split(/\s+/).filter((id) => id.trim()).map((id) => {
-      const targetElement = document.querySelector(`#${CSS.escape(id)}`);
+      const targetElement = scope.getElementById(id);
       return targetElement ? computeAccessibleName(targetElement, "", 1) : "";
     }).join(" ");
   }
@@ -6443,7 +6457,9 @@ const nonLatinRegex = /[^\p{Script=Latin}\p{M}\p{Z}\p{P}\p{N}\p{S}\p{C}]/u;
 async function checkPageLanguage() {
   const start = performance.now();
   if (!State.option.langOfPartsPlugin) return;
+  const { runId } = State;
   if (!await getLanguageDetector()) return;
+  if (State.runId !== runId) return;
   if (!State.option.langOfPartsCache) store.removeItem(STORAGE_KEY);
   const isDeclaredValid = Elements.Found.Language ? validateLang(Elements.Found.Language) : null;
   if (!isDeclaredValid) return;
@@ -6610,7 +6626,7 @@ async function checkPageLanguage() {
       }
     }
   }
-  if (test) {
+  if (test && State.runId === runId) {
     const wrapper = document.createElement("div");
     wrapper.append(content, " ", Lang.sprintf("LANG_TIP"));
     pushResult({
@@ -6628,7 +6644,7 @@ async function checkPageLanguage() {
   }
 }
 async function updateResults() {
-  const { option } = State;
+  const { option, runId } = State;
   const ignoreByTest = option.ignoreByTest || {};
   const devChecks = store.getItem("sa11y-developer");
   const isDevOff = !devChecks || devChecks === "Off";
@@ -6679,6 +6695,7 @@ async function updateResults() {
       item.issueLabel = mapLabel[item.type];
     })
   );
+  if (State.runId !== runId) return;
   if (!option.headless) syncUI();
   const duration = `${(performance.now() - State.start).toFixed(2)}ms`;
   const detail = { results: State.results, page: window.location.pathname, time: duration };
@@ -7147,13 +7164,15 @@ const checkStopWords = (textContent, stopWordsSet, stripStrings) => {
 };
 function checkLinkText() {
   const linksByName = /* @__PURE__ */ new Map();
-  let anchorNames = null;
-  const hasNamedAnchor = (name) => {
-    if (!anchorNames) {
-      anchorNames = /* @__PURE__ */ new Set();
-      for (const a of document.querySelectorAll("a[name]")) anchorNames.add(a.getAttribute("name"));
+  const anchorNames = /* @__PURE__ */ new WeakMap();
+  const hasNamedAnchor = (doc, name) => {
+    let names = anchorNames.get(doc);
+    if (!names) {
+      names = /* @__PURE__ */ new Set();
+      for (const a of doc.querySelectorAll("a[name]")) names.add(a.getAttribute("name"));
+      anchorNames.set(doc, names);
     }
-    return anchorNames.has(name);
+    return names.has(name);
   };
   const safeDecode = (value) => {
     try {
@@ -7161,6 +7180,16 @@ function checkLinkText() {
     } catch {
       return value;
     }
+  };
+  const inPageTargetExists = ($el, targetId) => {
+    if (!targetId) return false;
+    const doc = $el.ownerDocument;
+    const ariaControls = $el.getAttribute("aria-controls");
+    if (ariaControls && doc.getElementById(ariaControls)) return true;
+    const ids = [.../* @__PURE__ */ new Set([targetId, safeDecode(targetId), encodeURIComponent(targetId)])];
+    if (ids.some((id) => doc.getElementById(id)) || hasNamedAnchor(doc, targetId)) return true;
+    const askHost = State.option.inPageTargetExists;
+    return typeof askHost === "function" && ids.some((id) => askHost(id, $el));
   };
   Elements.Found.Links.forEach(($el) => {
     let hasIssue = false;
@@ -7424,11 +7453,7 @@ function checkLinkText() {
       const hasAttributes = $el.hasAttribute("role") || $el.hasAttribute("aria-haspopup") || $el.hasAttribute("aria-expanded") || $el.hasAttribute("onclick") || isDisabled($el) || !!getCachedClosest($el, 'nav, [role="navigation"]');
       if ((!rawHref || rawHref.startsWith("#")) && getText($el).length !== 0 && !isHiddenAndUnfocusable($el) && !hasAttributes) {
         const targetId = rawHref?.substring(1);
-        const ariaControls = $el.getAttribute("aria-controls");
-        const decodedId = targetId && safeDecode(targetId);
-        const encodedId = targetId && encodeURIComponent(targetId);
-        const targetExists = targetId && (document.getElementById(targetId) || ariaControls && document.getElementById(ariaControls) || decodedId !== targetId && document.getElementById(decodedId) || encodedId !== targetId && document.getElementById(encodedId) || hasNamedAnchor(targetId));
-        if (!targetExists) {
+        if (!inPageTargetExists($el, targetId)) {
           let isFauxButton = false;
           const foldedAccName = foldForMatching(accName);
           const matchedKeyword = Lang.list("POTENTIAL_UI_ELEMENTS").find(
@@ -8653,13 +8678,14 @@ function checkDeveloper() {
     pushResult({ test: "META_REFRESH", developer: true });
   }
   if (State.option.checks.DUPLICATE_ID) {
-    const scopes = [
-      document.body,
+    const documents = State.option.fixedRoots ? [...new Set(State.option.fixedRoots.map((root) => root.ownerDocument || root))] : [document];
+    const scopes = documents.flatMap((doc) => [
+      doc.body,
       ...Array.from(
-        document.querySelectorAll("[data-sa11y-has-shadow-root]"),
+        doc.querySelectorAll("[data-sa11y-has-shadow-root]"),
         (host) => host.shadowRoot
       )
-    ];
+    ]);
     const exclude = Constants.Exclusions.Container.join(", ");
     scopes.forEach((scope) => {
       getReferencedDuplicateIds(scope, exclude).forEach(({ element: $el, group }) => {
@@ -8832,9 +8858,38 @@ function checkDeveloper() {
 function checkCustom(results) {
   return results;
 }
+let waitingRunId = null;
+let customChecksTimeout;
+const finishCustomChecks = () => {
+  window.clearTimeout(customChecksTimeout);
+  waitingRunId = null;
+  updateResults();
+};
+const onCustomChecksResume = (event) => {
+  if (waitingRunId === null || waitingRunId !== State.runId) return;
+  const answeredRunId = event.detail?.runId ?? waitingRunId;
+  if (Number(answeredRunId) === waitingRunId) finishCustomChecks();
+};
+function requestCustomChecks() {
+  const { runId } = State;
+  window.clearTimeout(customChecksTimeout);
+  waitingRunId = runId;
+  document.addEventListener("sa11y-resume", onCustomChecksResume);
+  customChecksTimeout = window.setTimeout(() => {
+    if (State.runId !== runId) return;
+    finishCustomChecks();
+    throw Error("Sa11y: No custom checks were returned.");
+  }, State.option.delayCustomCheck);
+  window.setTimeout(() => {
+    if (State.runId !== runId) return;
+    document.dispatchEvent(new CustomEvent("sa11y-custom-checks", { detail: { runId } }));
+  }, 0);
+}
 async function checkAll(desiredRoot = State.option.checkRoot, desiredReadabilityRoot = State.option.readabilityRoot, fixedRoots = State.option.fixedRoots) {
   try {
     State.start = performance.now();
+    State.runId += 1;
+    const { runId } = State;
     resetCaches();
     Constants.initializeRoot(desiredRoot, desiredReadabilityRoot, fixedRoots);
     findShadowComponents();
@@ -8851,33 +8906,16 @@ async function checkAll(desiredRoot = State.option.checkRoot, desiredReadability
       checkReadability();
     }
     await checkPageLanguage();
+    if (State.runId !== runId) return;
     if (State.option.customChecks === true) {
       checkCustom();
     } else if (typeof State.option.customChecks === "object") {
       State.results.push(...State.option.customChecks);
     } else if (State.option.customChecks === "listen") {
-      State.customChecksRunning = true;
-      State.customChecksFinished = 0;
-      document.addEventListener("sa11y-resume", () => {
-        State.customChecksFinished += 1;
-        if (State.customChecksFinished === 1) {
-          State.customChecksRunning = false;
-          updateResults();
-        }
-      });
-      window.setTimeout(() => {
-        if (State.customChecksRunning === true) {
-          State.customChecksRunning = false;
-          updateResults();
-          throw Error("Sa11y: No custom checks were returned.");
-        }
-      }, State.option.delayCustomCheck);
-      window.setTimeout(() => {
-        const customChecks = new CustomEvent("sa11y-custom-checks");
-        document.dispatchEvent(customChecks);
-      }, 0);
+      requestCustomChecks();
+      return;
     }
-    if (!State.customChecksRunning) updateResults();
+    updateResults();
   } catch (error) {
     const consoleErrors = new ConsoleErrors(error);
     document.body.appendChild(consoleErrors);

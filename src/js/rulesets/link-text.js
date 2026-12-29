@@ -41,15 +41,17 @@ export default function checkLinkText() {
   // Links grouped by accessible name: name → { destinations, elements }.
   const linksByName = new Map();
 
-  // Values of every a[name] on the page, collected once on first use. Looking each one up
-  // with querySelector rescanned the whole document for every unresolved same-page link.
-  let anchorNames = null;
-  const hasNamedAnchor = (name) => {
-    if (!anchorNames) {
-      anchorNames = new Set();
-      for (const a of document.querySelectorAll('a[name]')) anchorNames.add(a.getAttribute('name'));
+  // Values of every a[name] in a document, collected once per document on first use. Looking
+  // each one up with querySelector rescanned the whole document for every unresolved link.
+  const anchorNames = new WeakMap();
+  const hasNamedAnchor = (doc, name) => {
+    let names = anchorNames.get(doc);
+    if (!names) {
+      names = new Set();
+      for (const a of doc.querySelectorAll('a[name]')) names.add(a.getAttribute('name'));
+      anchorNames.set(doc, names);
     }
-    return anchorNames.has(name);
+    return names.has(name);
   };
 
   // decodeURIComponent throws on a malformed escape such as "#100%".
@@ -59,6 +61,19 @@ export default function checkLinkText() {
     } catch {
       return value;
     }
+  };
+
+  // Whether a same-page link leads somewhere. Looks in the link's own document, which is not
+  // this one if the content is in an iframe (editors), then asks the host page.
+  const inPageTargetExists = ($el, targetId) => {
+    if (!targetId) return false;
+    const doc = $el.ownerDocument;
+    const ariaControls = $el.getAttribute('aria-controls');
+    if (ariaControls && doc.getElementById(ariaControls)) return true;
+    const ids = [...new Set([targetId, safeDecode(targetId), encodeURIComponent(targetId)])];
+    if (ids.some((id) => doc.getElementById(id)) || hasNamedAnchor(doc, targetId)) return true;
+    const askHost = State.option.inPageTargetExists;
+    return typeof askHost === 'function' && ids.some((id) => askHost(id, $el));
   };
 
   Elements.Found.Links.forEach(($el) => {
@@ -455,18 +470,8 @@ export default function checkLinkText() {
         !hasAttributes
       ) {
         const targetId = rawHref?.substring(1);
-        const ariaControls = $el.getAttribute('aria-controls');
-        const decodedId = targetId && safeDecode(targetId);
-        const encodedId = targetId && encodeURIComponent(targetId);
-        const targetExists =
-          targetId &&
-          (document.getElementById(targetId) ||
-            (ariaControls && document.getElementById(ariaControls)) ||
-            (decodedId !== targetId && document.getElementById(decodedId)) ||
-            (encodedId !== targetId && document.getElementById(encodedId)) ||
-            hasNamedAnchor(targetId));
 
-        if (!targetExists) {
+        if (!inPageTargetExists($el, targetId)) {
           let isFauxButton = false;
           const foldedAccName = Utils.foldForMatching(accName);
           const matchedKeyword = Lang.list('POTENTIAL_UI_ELEMENTS').find((word) =>
