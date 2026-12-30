@@ -133,4 +133,57 @@ test.describe('Overlapping checks', () => {
     });
     expect(found).toBe(1);
   });
+
+  // Starts a check whose language detection is slow, then one that is fast and finishes first.
+  // Each check gets its answers from its own list: one for the page, then one per element, as
+  // [language, confidence, delay]. Returns what is cached, and what a third check then finds.
+  const detectOutOfOrder = (page, answers) =>
+    page.evaluate(async (answers) => {
+      const { State, check, wait } = window.overlap;
+      const { store } = await import('/src/js/utils/utils.js');
+      const key = 'sa11y-lang-detection';
+      store.removeItem(key);
+      const queues = structuredClone(answers);
+      const detect = async () => {
+        const [detectedLanguage, confidence, delay] = queues[State.runId - firstRunId].shift();
+        await wait(delay);
+        return [{ detectedLanguage, confidence }];
+      };
+      Object.defineProperty(window, 'LanguageDetector', {
+        configurable: true,
+        value: { create: async () => ({ detect }) },
+      });
+      State.option.customChecks = false;
+      State.option.langOfPartsPlugin = true;
+      State.option.langOfPartsCache = true;
+      const firstRunId = State.runId + 1;
+      await Promise.all([check(), wait(50).then(check)]);
+      const cached = JSON.parse(store.getItem(key)).map((item) => item.test ?? 'pass');
+      await check();
+      const found = State.results.map((issue) => issue.test).filter((test) => /LANG/.test(test));
+      return { cached, found };
+    }, answers);
+
+  test('Slow page language detection does not overwrite the cache of a newer check', async ({
+    page,
+  }) => {
+    const result = await detectOutOfOrder(page, [[['en', 0.99, 200]], [['fr', 0.9, 0]]]);
+    expect(result).toEqual({
+      cached: ['PAGE_LANG_CONFIDENCE'],
+      found: ['PAGE_LANG_CONFIDENCE'],
+    });
+  });
+
+  test('Slow element language detection does not overwrite the cache of a newer check', async ({
+    page,
+  }) => {
+    const result = await detectOutOfOrder(page, [
+      [
+        ['en', 0.5, 0],
+        ['fr', 0.9, 200],
+      ],
+      [['en', 0.99, 0]],
+    ]);
+    expect(result).toEqual({ cached: ['pass'], found: [] });
+  });
 });

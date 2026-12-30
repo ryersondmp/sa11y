@@ -92,7 +92,8 @@ export default async function checkPageLanguage() {
   if (!State.option.langOfPartsPlugin) return;
   const { runId } = State;
   if (!(await getLanguageDetector())) return;
-  // Results of an old check must not be added to those of a newer one.
+  // A newer check may start during each await below. This one must then stop, or it would add its
+  // results to those of the newer check, and overwrite what that has cached.
   if (State.runId !== runId) return;
   if (!State.option.langOfPartsCache) Utils.store.removeItem(STORAGE_KEY);
 
@@ -175,6 +176,7 @@ export default async function checkPageLanguage() {
   // Run language detection using built-in AI.
   const detector = await getLanguageDetector();
   const detected = await detector.detect(pageText);
+  if (State.runId !== runId) return;
 
   // Identify the primary and secondary page languages.
   const detectedLangCode = primary(detected[0].detectedLanguage);
@@ -265,6 +267,7 @@ export default async function checkPageLanguage() {
 
       // Detect language sequentially
       const detectNode = await detector.detect(nodeText);
+      if (State.runId !== runId) return;
       const nodeLang = primary(detectNode[0].detectedLanguage);
       const nodeConfidence = detectNode[0].confidence;
 
@@ -333,8 +336,8 @@ export default async function checkPageLanguage() {
     }
   }
 
-  // Non-cached result, unless a newer check started during detection.
-  if (test && State.runId === runId) {
+  // Non-cached result.
+  if (test) {
     // Supplementary tip if message has an associated element.
     const wrapper = document.createElement('div');
     wrapper.append(content, ' ', Lang.sprintf('LANG_TIP'));

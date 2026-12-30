@@ -17,16 +17,24 @@ test.describe('IDs referenced inside an iframe', () => {
 
   // Puts `outer` in the page and `inner` in an iframe, then runs one ruleset on the iframe's
   // links with the iframe body as fixed root. `known` lists the IDs the host page vouches for.
+  // `src` loads the iframe from a URL first, for tests that depend on its address.
   // Returns the class of each element flagged by `key`, and the questions the host was asked.
   const run = (options) =>
-    page.evaluate(async ({ ruleset, key, outer = '', inner, known = null }) => {
+    page.evaluate(async ({ ruleset, key, outer = '', inner, known = null, src = '' }) => {
       const { default: check } = await import(`/src/js/rulesets/${ruleset}.js`);
       const { default: Elements } = await import('/src/js/utils/elements.js');
       const { State } = await import('/src/js/core/state.js');
       const host = document.createElement('div');
       host.innerHTML = outer;
       const frame = document.createElement('iframe');
+      const loaded =
+        src &&
+        new Promise((resolve) => {
+          frame.addEventListener('load', resolve, { once: true });
+          frame.src = src;
+        });
       document.body.append(host, frame);
+      await loaded;
       const { body } = frame.contentDocument;
       body.innerHTML = inner;
 
@@ -117,6 +125,46 @@ test.describe('IDs referenced inside an iframe', () => {
       inner: twins('inner-twin'),
     });
     expect(flagged).toEqual(['inner-twin']);
+  });
+
+  test.describe('in an iframe with its own URL', () => {
+    const src = '/editor/frame.html';
+
+    test.beforeAll(async () => {
+      await page.route(`**${src}`, (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<!DOCTYPE html><title>Editor</title>' }),
+      );
+    });
+
+    test('Duplicate IDs are matched to links by the URL of the iframe', async () => {
+      const twins = (name, href) => `<a href="${href}#${name}">Turtles</a>
+        <p id="${name}"></p><p id="${name}" class="${name}"></p>`;
+      const { flagged } = await run({
+        ruleset: 'developer',
+        key: 'DUPLICATE_ID',
+        src,
+        inner:
+          twins('absolute', src) +
+          // Resolves against the base URL of the iframe, not that of the page.
+          twins('relative', 'frame.html') +
+          twins('outer-page', '/test/pages/no-props.html') +
+          twins('outer-relative', 'no-props.html'),
+      });
+      expect(flagged).toEqual(['absolute', 'relative']);
+    });
+
+    test('Bookmarks are told from other pages by the URL of the iframe', async () => {
+      const { flagged } = await run({
+        ruleset: 'link-text',
+        key: 'LINK_IDENTICAL_NAME',
+        src,
+        inner: `
+          <a class="first" href="/turtles">Turtle diets</a>
+          <a class="bookmark" href="frame.html#diets">Turtle diets</a>
+          <a class="outer-page" href="/test/pages/no-props.html#diets">Turtle diets</a>`,
+      });
+      expect(flagged).toEqual(['outer-page']);
+    });
   });
 
   test('aria-labelledby finds labels in its own tree', async () => {

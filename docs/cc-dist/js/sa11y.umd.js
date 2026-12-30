@@ -906,7 +906,7 @@
     } else {
       let url2;
       try {
-        url2 = new URL(href, document.baseURI);
+        url2 = new URL(href, link.baseURI);
       } catch {
         return [];
       }
@@ -923,7 +923,7 @@
     }
   }
   function isSamePageBookmark(link) {
-    const [fragment] = getFragmentIds(link, window.location);
+    const [fragment] = getFragmentIds(link, new URL(link.ownerDocument.URL));
     return Boolean(fragment) && !/^[/!]/.test(fragment);
   }
   function getReferencedDuplicateIds(scope, exclude = "") {
@@ -940,7 +940,7 @@
     const duplicates = [...elementsById].filter(([, group]) => group.length > 1);
     if (!duplicates.length) return [];
     const referenced = /* @__PURE__ */ new Set();
-    const pageUrl = new URL(document.URL);
+    const pageUrl = new URL(scope.ownerDocument.URL);
     const referenceSelector = [
       "label[for]",
       "a[href]",
@@ -6514,6 +6514,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     }
     const detector = await getLanguageDetector();
     const detected = await detector.detect(pageText);
+    if (State.runId !== runId) return;
     const detectedLangCode = primary(detected[0].detectedLanguage);
     let test = null;
     let type = null;
@@ -6575,6 +6576,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         const nodeText = normalizeString(textString);
         if (nodeText.length <= 30 && !nonLatinRegex.test(nodeText)) continue;
         const detectNode = await detector.detect(nodeText);
+        if (State.runId !== runId) return;
         const nodeLang = primary(detectNode[0].detectedLanguage);
         const nodeConfidence = detectNode[0].confidence;
         if (nodeConfidence >= 0.6) {
@@ -6630,7 +6632,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         }
       }
     }
-    if (test && State.runId === runId) {
+    if (test) {
       const wrapper = document.createElement("div");
       wrapper.append(content, " ", Lang.sprintf("LANG_TIP"));
       pushResult({

@@ -127,7 +127,7 @@ const idReferenceListAttributes = [
  * Returns the ids a same-page link points to: the fragment, plus its percent-decoded form (the
  * browser tries both). Links to another page, and empty fragments, return no ids.
  * @param {Element} link - An <a> or <area> element with an href.
- * @param {URL | Location} pageUrl - The current page URL.
+ * @param {URL} pageUrl - The URL of the document the link is in, which may be an iframe's.
  * @returns {string[]} Candidate ids.
  */
 function getFragmentIds(link, pageUrl) {
@@ -139,7 +139,7 @@ function getFragmentIds(link, pageUrl) {
   } else {
     let url;
     try {
-      url = new URL(href, document.baseURI);
+      url = new URL(href, link.baseURI);
     } catch {
       return [];
     }
@@ -160,13 +160,13 @@ function getFragmentIds(link, pageUrl) {
 }
 
 /**
- * Whether a link jumps to a bookmark on the current page. A bare "#" (placeholder) and
+ * Whether a link jumps to a bookmark in its own document. A bare "#" (placeholder) and
  * "#/path" or "#!path" (single-page app routes) are not bookmarks.
  * @param {Element} link - An <a> or <area> element with an href.
  * @returns {boolean} True if the link points to a same-page bookmark.
  */
 export function isSamePageBookmark(link) {
-  const [fragment] = getFragmentIds(link, window.location);
+  const [fragment] = getFragmentIds(link, new URL(link.ownerDocument.URL));
   return Boolean(fragment) && !/^[/!]/.test(fragment);
 }
 
@@ -202,7 +202,7 @@ export function getReferencedDuplicateIds(scope, exclude = '') {
 
   // Collect every id that is referenced in this scope.
   const referenced = new Set();
-  const pageUrl = new URL(document.URL);
+  const pageUrl = new URL(scope.ownerDocument.URL);
   const referenceSelector = [
     'label[for]',
     'a[href]',
