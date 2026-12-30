@@ -127,24 +127,31 @@ export default function checkDeveloper() {
   /*  Check for duplicate IDs that are referenced by other elements. */
   /* *************************************************************** */
   if (State.option.checks.DUPLICATE_ID) {
-    // Ids are unique per tree: check the document, then each detected shadow root on its own.
+    // Ids are unique per tree: check each document, then each detected shadow root on its own.
     // (A host's light-DOM children belong to the document tree and are checked there.)
-    const scopes = [
-      document.body,
+    // Fixed roots may be in iframes, and then this document is not the content's.
+    const documents = State.option.fixedRoots
+      ? [...new Set(State.option.fixedRoots.map((root) => root.ownerDocument || root))]
+      : [document];
+    const scopes = documents.flatMap((doc) => [
+      doc.body,
       ...Array.from(
-        document.querySelectorAll('[data-sa11y-has-shadow-root]'),
+        doc.querySelectorAll('[data-sa11y-has-shadow-root]'),
         (host) => host.shadowRoot,
       ),
-    ];
+    ]);
     const exclude = Constants.Exclusions.Container.join(', ');
     scopes.forEach((scope) => {
-      Utils.getReferencedDuplicateIds(scope, exclude).forEach(($el) => {
+      Utils.getReferencedDuplicateIds(scope, exclude).forEach(({ element: $el, group }) => {
         pushResult({
           test: 'DUPLICATE_ID',
           element: $el,
           args: [$el.id],
           dismiss: `${$el.id}${$el.textContent}`,
           developer: true,
+          relatedElements: group,
+          // List what each element says; where links go is not the problem.
+          relatedList: 'text',
         });
       });
     });

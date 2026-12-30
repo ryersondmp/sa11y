@@ -27,6 +27,9 @@
     linkIgnore: "",
     linkIgnoreSpan: "",
     linkIgnoreStrings: [],
+    // Called as (id, link) when the target of a same-page link is not on the page. Return true if
+    // the host knows it exists, e.g. an editor that does not print ids until the page is saved.
+    inPageTargetExists: null,
     paragraphIgnore: "table p",
     ignoreContentOutsideRoots: false,
     ignoreByTest: {
@@ -77,6 +80,13 @@
     contrastAlgorithm: "AA",
     // AA, AAA, APCA
     // Other plugins
+    // With 'listen', add results when `sa11y-custom-checks` fires, then dispatch `sa11y-resume`
+    // within `delayCustomCheck` ms. Later answers are ignored. If your checks are asynchronous,
+    // echo the run ID, so that an answer to an earlier check is ignored too:
+    //   document.addEventListener('sa11y-custom-checks', async ({ detail: { runId } }) => {
+    //     // ...
+    //     document.dispatchEvent(new CustomEvent('sa11y-resume', { detail: { runId } }));
+    //   });
     customChecks: false,
     formLabelsPlugin: true,
     embeddedContentPlugin: true,
@@ -298,7 +308,9 @@
       finished: 0
     },
     dismissedResults: [],
-    start: 0
+    start: 0,
+    // Goes up with every check. Not reset, or an old check could be mistaken for a new one.
+    runId: 0
   };
   const resetState = () => {
     State.results = [];
@@ -894,7 +906,7 @@
     } else {
       let url2;
       try {
-        url2 = new URL(href, document.baseURI);
+        url2 = new URL(href, link.baseURI);
       } catch {
         return [];
       }
@@ -910,6 +922,10 @@
       return [fragment];
     }
   }
+  function isSamePageBookmark(link) {
+    const [fragment] = getFragmentIds(link, new URL(link.ownerDocument.URL));
+    return Boolean(fragment) && !/^[/!]/.test(fragment);
+  }
   function getReferencedDuplicateIds(scope, exclude = "") {
     if (!scope?.querySelectorAll) return [];
     const elementsById = /* @__PURE__ */ new Map();
@@ -924,7 +940,7 @@
     const duplicates = [...elementsById].filter(([, group]) => group.length > 1);
     if (!duplicates.length) return [];
     const referenced = /* @__PURE__ */ new Set();
-    const pageUrl = new URL(document.URL);
+    const pageUrl = new URL(scope.ownerDocument.URL);
     const referenceSelector = [
       "label[for]",
       "a[href]",
@@ -943,7 +959,9 @@
         if (value) for (const id of value.trim().split(/\s+/)) referenced.add(id);
       }
     }
-    return duplicates.filter(([id]) => referenced.has(id)).flatMap(([, group]) => group.slice(1)).sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    return duplicates.filter(([id]) => referenced.has(id)).flatMap(([, group]) => group.slice(1).map((element) => ({ element, group }))).sort(
+      (a, b) => a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+    );
   }
   function isPresentational($el) {
     if (!$el || typeof $el.getAttribute !== "function") return false;
@@ -1696,9 +1714,8 @@
     }
     return visibleText.length !== 0 && !accName.toLowerCase().includes(visibleText);
   }
-  function standardizeHref($el) {
-    let href = $el.getAttribute("href");
-    href = removeWhitespace(href).toLowerCase();
+  function standardizeHref($el, url2 = $el.getAttribute("href")) {
+    let href = removeWhitespace(url2).toLowerCase();
     if (href.endsWith("/")) {
       href = href.slice(0, -1);
     }
@@ -1864,6 +1881,7 @@
     isInert,
     isNegativeTabindex,
     isPresentational,
+    isSamePageBookmark,
     isScreenReaderOnly,
     isScrollable,
     isVisibleTextInAccName,
@@ -3038,18 +3056,21 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
   }
   const maxCacheSize = 500;
   const colorCache = /* @__PURE__ */ new Map();
+  const legacyRgbPattern = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+(?:e[+-]?\d+)?)\s*)?\)$/i;
+  const hexPattern = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
+  const alphaPattern = /\s*\/\s*(?:(\d*\.?\d+(?:e[+-]?\d+)?)(%?)|none)\s*\)$/i;
   let sharedContext = null;
-  function getSharedContext(colorSpace = "srgb") {
+  function getSharedContext() {
     if (!sharedContext) {
+      let canvas;
       if (typeof OffscreenCanvas !== "undefined") {
-        const canvas = new OffscreenCanvas(1, 1);
-        sharedContext = canvas.getContext("2d", { colorSpace, willReadFrequently: true });
+        canvas = new OffscreenCanvas(1, 1);
       } else {
-        const canvas = document.createElement("canvas");
+        canvas = document.createElement("canvas");
         canvas.width = 1;
         canvas.height = 1;
-        sharedContext = canvas.getContext("2d", { willReadFrequently: true });
       }
+      sharedContext = canvas.getContext("2d", { colorSpace: "srgb", willReadFrequently: true });
     }
     return sharedContext;
   }
@@ -3060,50 +3081,58 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     }
     colorCache.set(key, value);
   }
-  function convertToRGBA(color, opacity = 1) {
-    const cacheKey = `${color}_${opacity}`;
-    if (colorCache.has(cacheKey)) {
-      return colorCache.get(cacheKey);
-    }
-    let r;
-    let g;
-    let b;
-    let a = 1;
-    if (color.startsWith("#")) {
-      const hex = color.slice(1);
-      const len = hex.length;
-      if (len === 3) {
-        r = parseInt(hex[0] + hex[0], 16);
-        g = parseInt(hex[1] + hex[1], 16);
-        b = parseInt(hex[2] + hex[2], 16);
-      } else {
-        r = parseInt(hex.substring(0, 2), 16);
-        g = parseInt(hex.substring(2, 4), 16);
-        b = parseInt(hex.substring(4, 6), 16);
-      }
-    } else if (color.startsWith("rgb")) {
-      const values = color.match(/[\d.]+/g);
-      if (values) {
-        r = parseInt(values[0], 10);
-        g = parseInt(values[1], 10);
-        b = parseInt(values[2], 10);
-        a = values[3] !== void 0 ? parseFloat(values[3]) : 1;
-      }
-    } else {
-      const colorSpace = color.startsWith("color(display-p3") ? "display-p3" : "srgb";
-      const ctx = getSharedContext(colorSpace);
-      if (!ctx || color.startsWith("color(rec2020")) return "unsupported";
-      ctx.fillStyle = color;
-      ctx.fillRect(0, 0, 1, 1);
-      const imageData = ctx.getImageData(0, 0, 1, 1);
-      [r, g, b, a] = imageData.data;
-      a = a / 255;
-    }
-    const finalAlpha = opacity < 1 ? Number((a * opacity).toFixed(2)) : a;
-    const result = [r, g, b, finalAlpha];
-    setCache$1(cacheKey, result);
-    return result;
+  const clamp$1 = (value, max2) => Math.min(Math.max(value, 0), max2);
+  function parseHex(color) {
+    let hex = color.slice(1);
+    if (hex.length < 6) hex = hex.replace(/./g, "$&$&");
+    const channel = (start) => parseInt(hex.slice(start, start + 2), 16);
+    return [channel(0), channel(2), channel(4), hex.length === 8 ? channel(6) / 255 : 1];
   }
+  function setFillStyle(ctx, color) {
+    return ["#000000", "#ffffff"].some((sentinel) => {
+      ctx.fillStyle = sentinel;
+      ctx.fillStyle = color;
+      return ctx.fillStyle !== sentinel;
+    });
+  }
+  function convertWithCanvas(color) {
+    const ctx = getSharedContext();
+    if (!ctx) return "unsupported";
+    const alphaMatch = color.match(alphaPattern);
+    const opaqueColor = alphaMatch ? color.replace(alphaPattern, ")") : color;
+    if (!setFillStyle(ctx, opaqueColor)) return "unsupported";
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, pixelAlpha] = ctx.getImageData(0, 0, 1, 1).data;
+    let alpha = pixelAlpha / 255;
+    if (alphaMatch) {
+      const value = parseFloat(alphaMatch[1] ?? 0);
+      alpha = clamp$1(alphaMatch[2] ? value / 100 : value, 1);
+    }
+    return [r, g, b, alpha];
+  }
+  function parseColor(color) {
+    if (hexPattern.test(color)) return parseHex(color);
+    const rgb = color.match(legacyRgbPattern);
+    if (rgb) {
+      const [r, g, b] = rgb.slice(1, 4).map((value) => clamp$1(Math.round(parseFloat(value)), 255));
+      return [r, g, b, rgb[4] === void 0 ? 1 : clamp$1(parseFloat(rgb[4]), 1)];
+    }
+    return convertWithCanvas(color);
+  }
+  function convertToRGBA(color, opacity = 1) {
+    if (typeof color !== "string") return "unsupported";
+    let result = colorCache.get(color);
+    if (result === void 0) {
+      result = parseColor(color);
+      setCache$1(color, result);
+    }
+    if (result === "unsupported" || !(opacity < 1)) return result;
+    return [result[0], result[1], result[2], result[3] * opacity];
+  }
+  const white = [255, 255, 255, 1];
+  const opaqueAlpha = 0.999;
+  const maxGradientPairs = 64;
   function memoize(fn, keyResolver) {
     const cache = /* @__PURE__ */ new Map();
     const memoized = (...args) => {
@@ -3122,8 +3151,8 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
   }
   function resetContrastCaches() {
     clearBackgroundCache();
+    opacityCache = /* @__PURE__ */ new WeakMap();
     if (getLuminance.clear) getLuminance.clear();
-    if (getAPCAValue.clear) getAPCAValue.clear();
     if (calculateContrast.clear) calculateContrast.clear();
     if (suggestColorWCAG.clear) suggestColorWCAG.clear();
     if (suggestColorAPCA.clear) suggestColorAPCA.clear();
@@ -3142,7 +3171,11 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     };
     return weightMap[weight] || 400;
   }
+  function getFontWeightIndex(fontWeight) {
+    return Math.min(Math.max(Math.floor(fontWeight / 100) - 1, 0), 8);
+  }
   let backgroundCache = /* @__PURE__ */ new WeakMap();
+  let opacityCache = /* @__PURE__ */ new WeakMap();
   function stackTranslucent(fg, bg) {
     const fa = Math.max(Math.min(fg[3], 1), 0);
     const ba = Math.max(Math.min(bg[3], 1), 0);
@@ -3154,18 +3187,56 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     }
     return out;
   }
+  function getVisualParent(node, shadowDetection) {
+    if (!node) return null;
+    if (shadowDetection) {
+      if (node.assignedSlot) return node.assignedSlot;
+      if (node.nodeType === 11 && node.host) return node.host;
+    }
+    return node.parentElement || node.parentNode;
+  }
+  function isInTopLayer(node) {
+    const matches = (selector) => {
+      try {
+        return node.matches(selector);
+      } catch {
+        return false;
+      }
+    };
+    return node.tagName === "DIALOG" && matches(":modal") || node.hasAttribute("popover") && matches(":popover-open");
+  }
+  function getLayerOpacity(node) {
+    return parseFloat(getCachedStyle(node).opacity) || 1;
+  }
+  function getEffectiveOpacity($el, shadowDetection) {
+    const path = [];
+    let opacity = 1;
+    let node = $el;
+    while (node && (node.nodeType === 1 || node.nodeType === 11)) {
+      if (node.nodeType === 11) {
+        node = node.host;
+        continue;
+      }
+      const cached = opacityCache.get(node);
+      if (cached !== void 0) {
+        opacity = cached;
+        break;
+      }
+      path.push(node);
+      if (isInTopLayer(node)) break;
+      node = getVisualParent(node, shadowDetection);
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      opacity *= getLayerOpacity(path[i]);
+      opacityCache.set(path[i], opacity);
+    }
+    return opacity;
+  }
+  const resolveCurrentColor = (bgImage, styles2) => bgImage.replace(/\bcurrentcolor\b/gi, () => styles2.color);
   function getBackground($el, shadowDetection) {
     if (backgroundCache.has($el)) {
       return backgroundCache.get($el);
     }
-    const getVisualParent = (node) => {
-      if (!node) return null;
-      if (shadowDetection) {
-        if (node.assignedSlot) return node.assignedSlot;
-        if (node.nodeType === 11 && node.host) return node.host;
-      }
-      return node.parentElement || node.parentNode;
-    };
     const imageBackground = (el2, styles2, bgImage) => {
       const own = convertToRGBA(styles2.backgroundColor);
       let base;
@@ -3177,11 +3248,11 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
           if (Array.isArray(behind)) base = behind;
         }
       }
-      return { type: "image", value: bgImage, ...base && { base } };
+      return { type: "image", value: resolveCurrentColor(bgImage, styles2), ...base && { base } };
     };
     const resolveAbove = (fromEl, stacked) => {
       let layers = stacked;
-      let parentEl = getVisualParent(fromEl);
+      let parentEl = getVisualParent(fromEl, shadowDetection);
       while (parentEl && (parentEl.nodeType === 1 || parentEl.nodeType === 11)) {
         if (parentEl.nodeType === 11 && parentEl.host) {
           parentEl = parentEl.host;
@@ -3202,12 +3273,12 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
           layers = layers ? stackTranslucent(layers, parentBg) : parentBg;
         }
         if (parentEl.tagName === "HTML") break;
-        parentEl = getVisualParent(parentEl);
+        parentEl = getVisualParent(parentEl, shadowDetection);
       }
-      return layers ? alphaBlend(layers, [255, 255, 255]) : [255, 255, 255];
+      return layers ? alphaBlend(layers, white) : white;
     };
     let targetEl = $el;
-    let finalBackground = [255, 255, 255];
+    let finalBackground = white;
     const path = [];
     while (targetEl && (targetEl.nodeType === 1 || targetEl.nodeType === 11)) {
       if (targetEl.nodeType === 11 && targetEl.host) {
@@ -3227,7 +3298,11 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         break;
       }
       const bgColor = convertToRGBA(styles2.backgroundColor);
-      if (bgColor[3] !== 0 && bgColor !== "transparent") {
+      if (bgColor === "unsupported") {
+        finalBackground = bgColor;
+        break;
+      }
+      if (bgColor[3] !== 0) {
         if (bgColor[3] < 1) {
           finalBackground = resolveAbove(targetEl, bgColor);
           break;
@@ -3236,16 +3311,89 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         break;
       }
       if (targetEl.tagName === "HTML") {
-        finalBackground = [255, 255, 255];
+        finalBackground = white;
         break;
       }
-      targetEl = getVisualParent(targetEl);
+      targetEl = getVisualParent(targetEl, shadowDetection);
     }
     for (let i = 0; i < path.length; i++) backgroundCache.set(path[i], finalBackground);
     return finalBackground;
   }
   function clearBackgroundCache() {
     backgroundCache = /* @__PURE__ */ new WeakMap();
+  }
+  function getGradientPairs(color, image) {
+    const stops = extractColorFromString(image.value);
+    if (!stops) return null;
+    const pairs = [];
+    for (const stop of stops) {
+      if (stop[3] < 1 && !image.base) return null;
+      let background = stop[3] < 1 ? alphaBlend([...stop], image.base) : stop;
+      if (image.overlay) background = alphaBlend([...image.overlay], background);
+      pairs.push({ color, background });
+    }
+    return pairs;
+  }
+  function compositeWithOpacity($el, color, opacity, shadowDetection) {
+    let layers = [{ color, background: [0, 0, 0, 0] }];
+    let image = null;
+    let inTopLayer = false;
+    let node = $el;
+    while (node && (node.nodeType === 1 || node.nodeType === 11)) {
+      if (node.nodeType === 11) {
+        node = node.host;
+        continue;
+      }
+      const styles2 = getCachedStyle(node);
+      if (layers?.some((layer) => layer.background[3] < opaqueAlpha)) {
+        const paintBehind = (paints) => {
+          layers = layers.flatMap(
+            (layer) => paints.map((paint) => ({
+              color: stackTranslucent(layer.color, paint),
+              background: stackTranslucent(layer.background, paint)
+            }))
+          );
+        };
+        const bgImage = styles2.backgroundImage;
+        if (bgImage && bgImage !== "none") {
+          const value = resolveCurrentColor(bgImage, styles2);
+          if (!image || value.includes("url(")) image = { type: "image", value };
+          const stops = value.includes("url(") ? null : extractColorFromString(value);
+          if (stops && stops.length * layers.length <= maxGradientPairs) paintBehind(stops);
+          else layers = null;
+        }
+        const bgColor = convertToRGBA(styles2.backgroundColor);
+        if (bgColor === "unsupported") return { color, background: bgColor, opacity };
+        if (layers && bgColor[3] > 0) paintBehind([bgColor]);
+      }
+      const layerOpacity = inTopLayer ? 1 : getLayerOpacity(node);
+      if (layers && layerOpacity < 1) {
+        const fade = ([r, g, b, a]) => [r, g, b, a * layerOpacity];
+        layers = layers.map((layer) => ({
+          color: fade(layer.color),
+          background: fade(layer.background)
+        }));
+      }
+      inTopLayer ||= isInTopLayer(node);
+      node = getVisualParent(node, shadowDetection);
+    }
+    const pairs = layers?.map((layer) => ({
+      color: alphaBlend([...layer.color], white).slice(0, 4),
+      background: alphaBlend([...layer.background], white).slice(0, 4)
+    }));
+    if (image) return { color, background: image, opacity, pairs: pairs || null };
+    return { ...pairs[0], opacity };
+  }
+  function resolveContrastColors($el, color, shadowDetection) {
+    const opacity = getEffectiveOpacity($el, shadowDetection);
+    if (opacity < 1 && color !== "unsupported") {
+      return compositeWithOpacity($el, color, opacity, shadowDetection);
+    }
+    const background = getBackground($el, shadowDetection);
+    if (background.type !== "image" || color === "unsupported") {
+      return { color, background, opacity };
+    }
+    return { color, background, opacity, pairs: getGradientPairs(color, background) };
   }
   const getLuminance = memoize(
     function getLuminance2(color) {
@@ -3258,16 +3406,9 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     (color) => color.join(",")
     // Key resolver: e.g., "255,255,255,1"
   );
-  const getAPCAValue = memoize(
-    function getAPCAValue2(color, bg) {
-      const blendedColor = alphaBlend(color, bg).slice(0, 4);
-      const foreground = sRGBtoY(blendedColor);
-      const background = sRGBtoY(bg);
-      const ratio = APCAcontrast(foreground, background);
-      return { ratio, blendedColor };
-    },
-    (color, bg) => `${color.join(",")}|${bg.join(",")}`
-  );
+  function getAPCAValue(color, bg) {
+    return calculateContrast(color, bg, "APCA");
+  }
   function getWCAG2Ratio(l1, l2) {
     const lighter = Math.max(l1, l2);
     const darker = Math.min(l1, l2);
@@ -3375,7 +3516,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     const suggestedColor = isDarkBetter ? [0, 0, 0, 1] : [255, 255, 255, 1];
     const bestContrastRatio = isDarkBetter ? contrastWithDark.ratio : contrastWithLight.ratio;
     const newFontLookup = fontLookupAPCA(bestContrastRatio).slice(1);
-    const size = Math.ceil(newFontLookup[Math.floor(fontWeight / 100) - 1]);
+    const size = Math.ceil(newFontLookup[getFontWeightIndex(fontWeight)]);
     return { suggestedColor, size };
   };
   const suggestColorAPCA = memoize(
@@ -3391,15 +3532,10 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
       let bestContrast = ratio;
       let lastValidColor = null;
       let fontLookup;
-      let fontWeightIndex;
       let minimumSizeRequired;
       const passesText = () => {
         fontLookup = fontLookupAPCA(ratio).slice(1);
-        fontWeightIndex = Math.min(
-          Math.max(Math.floor(fontWeight / 100) - 1, 0),
-          fontLookup.length - 1
-        );
-        minimumSizeRequired = fontLookup[fontWeightIndex];
+        minimumSizeRequired = fontLookup[getFontWeightIndex(fontWeight)];
         return minimumSizeRequired <= fontSize && minimumSizeRequired !== 999 && minimumSizeRequired !== 777;
       };
       const passesGraphic = () => Math.abs(ratio) >= graphicMinLc;
@@ -3485,8 +3621,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
   function apcaAlgorithm($el, color, background, fontSize, fontWeight, opacity, contrastAlgorithm) {
     const { ratio, blendedColor } = calculateContrast(color, background, contrastAlgorithm);
     const fontLookup = fontLookupAPCA(ratio).slice(1);
-    const fontWeightIndex = Math.floor(fontWeight / 100) - 1;
-    const minFontSize = fontLookup[fontWeightIndex];
+    const minFontSize = fontLookup[getFontWeightIndex(fontWeight)];
     if (fontSize < minFontSize) {
       return {
         $el,
@@ -3505,18 +3640,19 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     const algorithm = contrastAlgorithm === "APCA" ? apcaAlgorithm : wcagAlgorithm;
     return algorithm($el, color, background, fontSize, fontWeight, opacity, contrastAlgorithm);
   }
-  const colorTokenPattern = /#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|\b(?:rgb|hsl|lab|lch|oklab|oklch)a?\([^)]+\)|\b[a-z]+\b/gi;
+  const urlPattern = /url\((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^)]*)\)/gi;
+  const colorTokenPattern = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\b[a-z]+\b/gi;
   const extractColorFromString = memoize(
     function extractColorFromString2(cssValue) {
-      const tokens = cssValue.match(colorTokenPattern);
-      if (!tokens) return [];
+      const tokens = cssValue.replace(urlPattern, "").match(colorTokenPattern) || [];
       const colors = [];
       for (const token of tokens) {
         if (/^[a-z]+$/i.test(token) && !CSS.supports("color", token)) continue;
         const color = convertToRGBA(token);
-        if (color) colors.push(color);
+        if (color === "unsupported") return null;
+        colors.push(color);
       }
-      return colors;
+      return colors.length ? colors : null;
     },
     (cssValue) => cssValue
   );
@@ -3842,8 +3978,10 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     }
     const labelledBy = element.getAttribute("aria-labelledby");
     if (!recursing && labelledBy) {
+      const tree = element.getRootNode();
+      const scope = tree.getElementById ? tree : element.ownerDocument;
       return labelledBy.split(/\s+/).filter((id) => id.trim()).map((id) => {
-        const targetElement = document.querySelector(`#${CSS.escape(id)}`);
+        const targetElement = scope.getElementById(id);
         return targetElement ? computeAccessibleName(targetElement, "", 1) : "";
       }).join(" ");
     }
@@ -4365,7 +4503,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         const value = contrastValue.ratio;
         ratio.textContent = displayAPCAValue(value);
         const fontArray = fontLookupAPCA(value).slice(1);
-        const nonTextPasses = value >= 45 && fontArray[0] >= 0 && fontArray[0] <= 777;
+        const nonTextPasses = Math.abs(value) >= 45 && fontArray[0] >= 0 && fontArray[0] <= 777;
         let passes;
         switch (type) {
           case "svg-error":
@@ -4376,7 +4514,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
             break;
           }
           default: {
-            const minFontSize = fontArray[Math.floor(fontWeight / 100) - 1];
+            const minFontSize = fontArray[getFontWeightIndex(fontWeight)];
             passes = currentFontSize >= minFontSize;
             toggleBadges(elementsToToggle, passes);
             good.hidden = !passes;
@@ -6323,7 +6461,9 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
   async function checkPageLanguage() {
     const start = performance.now();
     if (!State.option.langOfPartsPlugin) return;
+    const { runId } = State;
     if (!await getLanguageDetector()) return;
+    if (State.runId !== runId) return;
     if (!State.option.langOfPartsCache) store.removeItem(STORAGE_KEY);
     const isDeclaredValid = Elements.Found.Language ? validateLang(Elements.Found.Language) : null;
     if (!isDeclaredValid) return;
@@ -6374,6 +6514,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     }
     const detector = await getLanguageDetector();
     const detected = await detector.detect(pageText);
+    if (State.runId !== runId) return;
     const detectedLangCode = primary(detected[0].detectedLanguage);
     let test = null;
     let type = null;
@@ -6435,6 +6576,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         const nodeText = normalizeString(textString);
         if (nodeText.length <= 30 && !nonLatinRegex.test(nodeText)) continue;
         const detectNode = await detector.detect(nodeText);
+        if (State.runId !== runId) return;
         const nodeLang = primary(detectNode[0].detectedLanguage);
         const nodeConfidence = detectNode[0].confidence;
         if (nodeConfidence >= 0.6) {
@@ -6508,7 +6650,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     }
   }
   async function updateResults() {
-    const { option } = State;
+    const { option, runId } = State;
     const ignoreByTest = option.ignoreByTest || {};
     const devChecks = store.getItem("sa11y-developer");
     const isDevOff = !devChecks || devChecks === "Off";
@@ -6559,6 +6701,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         item.issueLabel = mapLabel[item.type];
       })
     );
+    if (State.runId !== runId) return;
     if (!option.headless) syncUI();
     const duration = `${(performance.now() - State.start).toFixed(2)}ms`;
     const detail = { results: State.results, page: window.location.pathname, time: duration };
@@ -7026,14 +7169,16 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     return null;
   };
   function checkLinkText() {
-    const seen = {};
-    let anchorNames = null;
-    const hasNamedAnchor = (name) => {
-      if (!anchorNames) {
-        anchorNames = /* @__PURE__ */ new Set();
-        for (const a of document.querySelectorAll("a[name]")) anchorNames.add(a.getAttribute("name"));
+    const linksByName = /* @__PURE__ */ new Map();
+    const anchorNames = /* @__PURE__ */ new WeakMap();
+    const hasNamedAnchor = (doc, name) => {
+      let names = anchorNames.get(doc);
+      if (!names) {
+        names = /* @__PURE__ */ new Set();
+        for (const a of doc.querySelectorAll("a[name]")) names.add(a.getAttribute("name"));
+        anchorNames.set(doc, names);
       }
-      return anchorNames.has(name);
+      return names.has(name);
     };
     const safeDecode = (value) => {
       try {
@@ -7041,6 +7186,16 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
       } catch {
         return value;
       }
+    };
+    const inPageTargetExists = ($el, targetId) => {
+      if (!targetId) return false;
+      const doc = $el.ownerDocument;
+      const ariaControls = $el.getAttribute("aria-controls");
+      if (ariaControls && doc.getElementById(ariaControls)) return true;
+      const ids = [.../* @__PURE__ */ new Set([targetId, safeDecode(targetId), encodeURIComponent(targetId)])];
+      if (ids.some((id) => doc.getElementById(id)) || hasNamedAnchor(doc, targetId)) return true;
+      const askHost = State.option.inPageTargetExists;
+      return typeof askHost === "function" && ids.some((id) => askHost(id, $el));
     };
     Elements.Found.Links.forEach(($el) => {
       let hasIssue = false;
@@ -7243,21 +7398,31 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         }
       }
       if (strippedLinkText.length !== 0) {
-        if (seen[strippedLinkText] && !seen[href]) {
-          const ignored = isHiddenAndUnfocusable($el);
-          const hasAttributes = $el.hasAttribute("role") || isDisabled($el);
-          const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
-          if (!hasAttributes && !ignored) {
+        const ignored = isHiddenAndUnfocusable($el) || $el.hasAttribute("role") || isDisabled($el) || // Footnotes and "next section" links reuse a name by design.
+        isSamePageBookmark($el);
+        if (!ignored) {
+          const destination = standardizeHref(
+            $el,
+            typeof $el.href === "string" ? $el.href : void 0
+          );
+          if (!linksByName.has(strippedLinkText)) {
+            linksByName.set(strippedLinkText, { destinations: /* @__PURE__ */ new Set(), elements: [] });
+          }
+          const { destinations, elements } = linksByName.get(strippedLinkText);
+          const isNewDestination = !destinations.has(destination);
+          destinations.add(destination);
+          elements.push($el);
+          if (isNewDestination && destinations.size > 1) {
+            const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
             logResult({
               test: "LINK_IDENTICAL_NAME",
               args: [textContentIgnoredStrings, linkText],
               content: Lang._("LINK_IDENTICAL_NAME") + (condition ? `<hr> ${Lang._("ACC_NAME")}` : `<hr> ${Lang._("LINK_TEXT")}`) + Lang._("LINK_TIP"),
-              dismiss: strippedLinkText
+              dismiss: strippedLinkText,
+              // Shared by the group's results; complete once every link is read.
+              relatedElements: elements
             });
           }
-        } else {
-          seen[strippedLinkText] = href;
-          seen[href] = true;
         }
         if (targetBlank && !fileTypeMatch && !containsNewWindowPhrases) {
           const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
@@ -7294,11 +7459,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         const hasAttributes = $el.hasAttribute("role") || $el.hasAttribute("aria-haspopup") || $el.hasAttribute("aria-expanded") || $el.hasAttribute("onclick") || isDisabled($el) || !!getCachedClosest($el, 'nav, [role="navigation"]');
         if ((!rawHref || rawHref.startsWith("#")) && getText($el).length !== 0 && !isHiddenAndUnfocusable($el) && !hasAttributes) {
           const targetId = rawHref?.substring(1);
-          const ariaControls = $el.getAttribute("aria-controls");
-          const decodedId = targetId && safeDecode(targetId);
-          const encodedId = targetId && encodeURIComponent(targetId);
-          const targetExists = targetId && (document.getElementById(targetId) || ariaControls && document.getElementById(ariaControls) || decodedId !== targetId && document.getElementById(decodedId) || encodedId !== targetId && document.getElementById(encodedId) || hasNamedAnchor(targetId));
-          if (!targetExists) {
+          if (!inPageTargetExists($el, targetId)) {
             let isFauxButton = false;
             const foldedAccName = foldForMatching(accName);
             const matchedKeyword = Lang.list("POTENTIAL_UI_ELEMENTS").find(
@@ -7332,6 +7493,11 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
       }
     });
   }
+  const getTextColor = (style) => style.getPropertyValue("-webkit-text-fill-color") || style.getPropertyValue("color");
+  const parseOpacity = (value) => {
+    const opacity = parseFloat(value);
+    return Number.isNaN(opacity) ? 1 : opacity;
+  };
   function checkContrast() {
     if (!State.option.contrastPlugin) return;
     const contrastResults = [];
@@ -7352,18 +7518,22 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         if (!text) continue;
       }
       const style = getCachedStyle($el);
-      const opacity = parseFloat(style.opacity);
+      const ownOpacity = parseFloat(style.opacity);
       const fontSize = parseFloat(style.fontSize);
-      if (opacity === 0 || fontSize === 0 || isElementHidden($el)) continue;
+      if (ownOpacity === 0 || fontSize === 0 || isElementHidden($el)) continue;
       if (isScreenReaderOnly($el)) continue;
       const getControl = (label) => label?.getAttribute("for") === "" ? null : label?.control;
       if (isDisabled($el) || isDisabled(getControl(getCachedClosest($el, "label"))) || isDisabled(getCachedClosest($el, "fieldset")) || isDisabled(getCachedClosest($el, '[role="group"]')))
         continue;
       if (!checkInputs && !/[\p{L}\p{N}]/u.test(text)) continue;
-      const color = convertToRGBA(style.color, opacity);
-      const getFontWeight = style.fontWeight;
-      const fontWeight = normalizeFontWeight(getFontWeight);
-      const background = getBackground($el, shadowDetection);
+      const textColor = convertToRGBA(getTextColor(style));
+      if (textColor[3] === 0) continue;
+      const fontWeight = normalizeFontWeight(style.fontWeight);
+      const { color, background, opacity, pairs } = resolveContrastColors(
+        $el,
+        textColor,
+        shadowDetection
+      );
       const isLargeText = fontSize >= 24 || fontSize >= 18.67 && fontWeight >= 700;
       if (color === "unsupported" || background === "unsupported") {
         contrastResults.push({
@@ -7378,21 +7548,12 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         });
         continue;
       }
-      if (color && color[3] === 0) continue;
       if (background.type === "image") {
-        let extractColours = extractColorFromString(background.value);
-        if ((background.base || background.overlay) && extractColours?.length) {
-          extractColours = extractColours.map((stop) => {
-            let composited = background.base ? alphaBlend([...stop], background.base) : stop;
-            if (background.overlay) composited = alphaBlend([...background.overlay], composited);
-            return composited;
-          });
-        }
-        const hasFailure = !extractColours || extractColours.some(
-          (gradientStop) => checkElementContrast(
+        const hasFailure = !pairs || pairs.some(
+          (pair) => checkElementContrast(
             $el,
-            color,
-            gradientStop,
+            pair.color,
+            pair.background,
             fontSize,
             fontWeight,
             opacity,
@@ -7430,7 +7591,11 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     Elements.Found.Svg.forEach(($el) => {
       if (Elements.matchesContrastExclusion($el) || svgDrawsNothing($el)) return;
       const generalWarning = { $el, type: "svg-warning" };
-      const background = getBackground($el, Constants.Global.shadowDetection);
+      const { background, opacity } = resolveContrastColors(
+        $el,
+        [0, 0, 0, 0],
+        shadowDetection
+      );
       const hasBackground = background !== "unsupported" && background.type !== "image";
       const shapes = $el.querySelectorAll("path, rect, circle, ellipse, polygon, text, use");
       const complex = $el.querySelectorAll(
@@ -7446,7 +7611,7 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
       }
       if ((shapes.length === 1 || allSameColour) && complex.length === 0) {
         const style = getCachedStyle(shapes[0]);
-        const { fill, stroke, strokeWidth, opacity } = style;
+        const { fill, stroke, strokeWidth } = style;
         let strokePx = 0;
         const { width, height } = $el.getBBox();
         if (stroke && stroke !== "none") {
@@ -7457,49 +7622,48 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
           }
         }
         const threshold = Math.min(width, height) < 50 ? 1 : 3;
-        const hasStroke = stroke && strokePx >= threshold && stroke !== "none";
-        const hasFill = fill && fill !== "none" && !fill.startsWith("url(");
-        const resolvedFill = fill === "currentColor" ? convertToRGBA(getCachedStyle(shapes[0]).color, opacity) : convertToRGBA(fill, opacity);
-        const resolvedStroke = stroke === "currentColor" ? convertToRGBA(getCachedStyle(shapes[0]).color, opacity) : convertToRGBA(stroke, opacity);
+        const resolvePaint = (paint, paintOpacity) => {
+          if (!paint || paint === "none") return null;
+          if (paint.startsWith("url(")) return "unsupported";
+          const paintColor = convertToRGBA(
+            paint.toLowerCase() === "currentcolor" ? style.color : paint,
+            parseOpacity(paintOpacity) * parseOpacity(style.opacity)
+          );
+          if (paintColor[3] === 0) return null;
+          return resolveContrastColors($el, paintColor, shadowDetection).color;
+        };
+        const resolvedFill = resolvePaint(fill, style.fillOpacity);
+        const resolvedStroke = strokePx >= threshold ? resolvePaint(stroke, style.strokeOpacity) : null;
+        const hasFill = resolvedFill !== null;
+        const hasStroke = resolvedStroke !== null;
         const supported = ![resolvedFill, resolvedStroke].includes("unsupported");
         if (supported && hasBackground) {
           let contrastValue;
-          let fillPasses = false;
-          let strokePasses = false;
-          if (hasFill) {
-            contrastValue = calculateContrast(
-              resolvedFill,
-              background,
-              State.option.contrastAlgorithm
-            );
-            fillPasses = State.option.contrastAlgorithm === "APCA" ? contrastValue.ratio >= 45 : contrastValue.ratio >= 3;
-          }
-          if (hasStroke) {
-            contrastValue = calculateContrast(
-              resolvedStroke,
-              background,
-              State.option.contrastAlgorithm
-            );
-            strokePasses = State.option.contrastAlgorithm === "APCA" ? contrastValue.ratio >= 45 : contrastValue.ratio >= 3;
-          }
+          const passes = (paintColor) => {
+            contrastValue = calculateContrast(paintColor, background, contrastAlgorithm);
+            return contrastAlgorithm === "APCA" ? Math.abs(contrastValue.ratio) >= 45 : contrastValue.ratio >= 3;
+          };
+          const fillPasses = hasFill && passes(resolvedFill);
+          const strokePasses = hasStroke && passes(resolvedStroke);
           const failsBoth = hasFill && hasStroke && !fillPasses && !strokePasses;
           const failsFill = hasFill && !hasStroke && !fillPasses;
           const failsStroke = !hasFill && hasStroke && !strokePasses;
           if (failsBoth || failsFill || failsStroke) {
             const bgHex = getHex(background);
-            const fillHex = getHex(resolvedFill);
-            const strokeHex = getHex(resolvedStroke);
+            const fillHex = hasFill && getHex(resolvedFill);
+            const strokeHex = hasStroke && getHex(resolvedStroke);
             if (fillHex === bgHex && !hasStroke || strokeHex === bgHex && !hasFill) {
               return;
             }
             contrastResults.push({
               $el,
-              ratio: ratioToDisplay(contrastValue.ratio, State.option.contrastAlgorithm),
+              ratio: ratioToDisplay(contrastValue.ratio, contrastAlgorithm),
               color: contrastValue.blendedColor,
               type: "svg-error",
               isLargeText: true,
               // To push a suggested colour (3:1).
-              background
+              background,
+              opacity: opacity * parseOpacity(style.opacity)
             });
           }
         } else {
@@ -7524,23 +7688,28 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
       if ($el.placeholder && $el.placeholder.length !== 0) {
         if (Elements.matchesContrastExclusion($el)) return;
         const placeholder = getCachedStyle($el, "::placeholder");
-        const pColor = convertToRGBA(placeholder.getPropertyValue("color"));
+        const pOpacity = parseOpacity(placeholder.opacity);
+        const pTextColor = convertToRGBA(getTextColor(placeholder), pOpacity);
+        if (pTextColor[3] === 0) return;
         const pSize = parseFloat(placeholder.fontSize);
         const pWeight = normalizeFontWeight(placeholder.fontWeight);
-        const pBackground = getBackground($el, Constants.Global.shadowDetection);
-        const pOpacity = parseFloat(placeholder.opacity);
-        if (pColor === "unsupported") {
+        const { color, background, opacity } = resolveContrastColors(
+          $el,
+          pTextColor,
+          shadowDetection
+        );
+        if (color === "unsupported" || background === "unsupported") {
           contrastResults.push({ $el, type: "placeholder-unsupported" });
-        } else if (pBackground.type === "image") ;
+        } else if (background.type === "image") ;
         else {
           const result = checkElementContrast(
             $el,
-            pColor,
-            pBackground,
+            color,
+            background,
             pSize,
             pWeight,
-            pOpacity,
-            State.option.contrastAlgorithm
+            opacity * pOpacity,
+            contrastAlgorithm
           );
           if (result) {
             result.type = "placeholder";
@@ -8515,22 +8684,26 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
       pushResult({ test: "META_REFRESH", developer: true });
     }
     if (State.option.checks.DUPLICATE_ID) {
-      const scopes = [
-        document.body,
+      const documents = State.option.fixedRoots ? [...new Set(State.option.fixedRoots.map((root) => root.ownerDocument || root))] : [document];
+      const scopes = documents.flatMap((doc) => [
+        doc.body,
         ...Array.from(
-          document.querySelectorAll("[data-sa11y-has-shadow-root]"),
+          doc.querySelectorAll("[data-sa11y-has-shadow-root]"),
           (host) => host.shadowRoot
         )
-      ];
+      ]);
       const exclude = Constants.Exclusions.Container.join(", ");
       scopes.forEach((scope) => {
-        getReferencedDuplicateIds(scope, exclude).forEach(($el) => {
+        getReferencedDuplicateIds(scope, exclude).forEach(({ element: $el, group }) => {
           pushResult({
             test: "DUPLICATE_ID",
             element: $el,
             args: [$el.id],
             dismiss: `${$el.id}${$el.textContent}`,
-            developer: true
+            developer: true,
+            relatedElements: group,
+            // List what each element says; where links go is not the problem.
+            relatedList: "text"
           });
         });
       });
@@ -8691,9 +8864,38 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
   function checkCustom(results) {
     return results;
   }
+  let waitingRunId = null;
+  let customChecksTimeout;
+  const finishCustomChecks = () => {
+    window.clearTimeout(customChecksTimeout);
+    waitingRunId = null;
+    updateResults();
+  };
+  const onCustomChecksResume = (event) => {
+    if (waitingRunId === null || waitingRunId !== State.runId) return;
+    const answeredRunId = event.detail?.runId ?? waitingRunId;
+    if (Number(answeredRunId) === waitingRunId) finishCustomChecks();
+  };
+  function requestCustomChecks() {
+    const { runId } = State;
+    window.clearTimeout(customChecksTimeout);
+    waitingRunId = runId;
+    document.addEventListener("sa11y-resume", onCustomChecksResume);
+    customChecksTimeout = window.setTimeout(() => {
+      if (State.runId !== runId) return;
+      finishCustomChecks();
+      throw Error("Sa11y: No custom checks were returned.");
+    }, State.option.delayCustomCheck);
+    window.setTimeout(() => {
+      if (State.runId !== runId) return;
+      document.dispatchEvent(new CustomEvent("sa11y-custom-checks", { detail: { runId } }));
+    }, 0);
+  }
   async function checkAll(desiredRoot = State.option.checkRoot, desiredReadabilityRoot = State.option.readabilityRoot, fixedRoots = State.option.fixedRoots) {
     try {
       State.start = performance.now();
+      State.runId += 1;
+      const { runId } = State;
       resetCaches();
       Constants.initializeRoot(desiredRoot, desiredReadabilityRoot, fixedRoots);
       findShadowComponents();
@@ -8710,33 +8912,16 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
         checkReadability();
       }
       await checkPageLanguage();
+      if (State.runId !== runId) return;
       if (State.option.customChecks === true) {
         checkCustom();
       } else if (typeof State.option.customChecks === "object") {
         State.results.push(...State.option.customChecks);
       } else if (State.option.customChecks === "listen") {
-        State.customChecksRunning = true;
-        State.customChecksFinished = 0;
-        document.addEventListener("sa11y-resume", () => {
-          State.customChecksFinished += 1;
-          if (State.customChecksFinished === 1) {
-            State.customChecksRunning = false;
-            updateResults();
-          }
-        });
-        window.setTimeout(() => {
-          if (State.customChecksRunning === true) {
-            State.customChecksRunning = false;
-            updateResults();
-            throw Error("Sa11y: No custom checks were returned.");
-          }
-        }, State.option.delayCustomCheck);
-        window.setTimeout(() => {
-          const customChecks = new CustomEvent("sa11y-custom-checks");
-          document.dispatchEvent(customChecks);
-        }, 0);
+        requestCustomChecks();
+        return;
       }
-      if (!State.customChecksRunning) updateResults();
+      updateResults();
     } catch (error) {
       const consoleErrors = new ConsoleErrors(error);
       document.body.appendChild(consoleErrors);

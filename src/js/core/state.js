@@ -16,6 +16,8 @@ export const State = {
   },
   dismissedResults: [],
   start: 0,
+  // Goes up with every check. Not reset, or an old check could be mistaken for a new one.
+  runId: 0,
 };
 
 export const resetState = () => {

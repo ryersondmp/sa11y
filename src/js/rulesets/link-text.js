@@ -38,17 +38,20 @@ const checkStopWords = (textContent, stopWordsSet, stripStrings) => {
 
 // Main check link text function.
 export default function checkLinkText() {
-  const seen = {};
+  // Links grouped by accessible name: name → { destinations, elements }.
+  const linksByName = new Map();
 
-  // Values of every a[name] on the page, collected once on first use. Looking each one up
-  // with querySelector rescanned the whole document for every unresolved same-page link.
-  let anchorNames = null;
-  const hasNamedAnchor = (name) => {
-    if (!anchorNames) {
-      anchorNames = new Set();
-      for (const a of document.querySelectorAll('a[name]')) anchorNames.add(a.getAttribute('name'));
+  // Values of every a[name] in a document, collected once per document on first use. Looking
+  // each one up with querySelector rescanned the whole document for every unresolved link.
+  const anchorNames = new WeakMap();
+  const hasNamedAnchor = (doc, name) => {
+    let names = anchorNames.get(doc);
+    if (!names) {
+      names = new Set();
+      for (const a of doc.querySelectorAll('a[name]')) names.add(a.getAttribute('name'));
+      anchorNames.set(doc, names);
     }
-    return anchorNames.has(name);
+    return names.has(name);
   };
 
   // decodeURIComponent throws on a malformed escape such as "#100%".
@@ -58,6 +61,19 @@ export default function checkLinkText() {
     } catch {
       return value;
     }
+  };
+
+  // Whether a same-page link leads somewhere. Looks in the link's own document, which is not
+  // this one if the content is in an iframe (editors), then asks the host page.
+  const inPageTargetExists = ($el, targetId) => {
+    if (!targetId) return false;
+    const doc = $el.ownerDocument;
+    const ariaControls = $el.getAttribute('aria-controls');
+    if (ariaControls && doc.getElementById(ariaControls)) return true;
+    const ids = [...new Set([targetId, safeDecode(targetId), encodeURIComponent(targetId)])];
+    if (ids.some((id) => doc.getElementById(id)) || hasNamedAnchor(doc, targetId)) return true;
+    const askHost = State.option.inPageTargetExists;
+    return typeof askHost === 'function' && ids.some((id) => askHost(id, $el));
   };
 
   Elements.Found.Links.forEach(($el) => {
@@ -358,11 +374,28 @@ export default function checkLinkText() {
 
     // Links with identical accessible names have equivalent purpose.
     if (strippedLinkText.length !== 0) {
-      if (seen[strippedLinkText] && !seen[href]) {
-        const ignored = Utils.isHiddenAndUnfocusable($el);
-        const hasAttributes = $el.hasAttribute('role') || Utils.isDisabled($el);
-        const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
-        if (!hasAttributes && !ignored) {
+      const ignored =
+        Utils.isHiddenAndUnfocusable($el) ||
+        $el.hasAttribute('role') ||
+        Utils.isDisabled($el) ||
+        // Footnotes and "next section" links reuse a name by design.
+        Utils.isSamePageBookmark($el);
+      if (!ignored) {
+        // Resolved, so that a relative and an absolute URL to one page match.
+        const destination = Utils.standardizeHref(
+          $el,
+          typeof $el.href === 'string' ? $el.href : undefined,
+        );
+        if (!linksByName.has(strippedLinkText)) {
+          linksByName.set(strippedLinkText, { destinations: new Set(), elements: [] });
+        }
+        const { destinations, elements } = linksByName.get(strippedLinkText);
+        const isNewDestination = !destinations.has(destination);
+        destinations.add(destination);
+        elements.push($el);
+        // Flag the first link to each destination after the first.
+        if (isNewDestination && destinations.size > 1) {
+          const condition = linkText.toLowerCase() !== textContentIgnoredStrings.toLowerCase();
           logResult({
             test: 'LINK_IDENTICAL_NAME',
             args: [textContentIgnoredStrings, linkText],
@@ -371,11 +404,10 @@ export default function checkLinkText() {
               (condition ? `<hr> ${Lang._('ACC_NAME')}` : `<hr> ${Lang._('LINK_TEXT')}`) +
               Lang._('LINK_TIP'),
             dismiss: strippedLinkText,
+            // Shared by the group's results; complete once every link is read.
+            relatedElements: elements,
           });
         }
-      } else {
-        seen[strippedLinkText] = href;
-        seen[href] = true;
       }
 
       // Link opens in new tab without warning.
@@ -438,18 +470,8 @@ export default function checkLinkText() {
         !hasAttributes
       ) {
         const targetId = rawHref?.substring(1);
-        const ariaControls = $el.getAttribute('aria-controls');
-        const decodedId = targetId && safeDecode(targetId);
-        const encodedId = targetId && encodeURIComponent(targetId);
-        const targetExists =
-          targetId &&
-          (document.getElementById(targetId) ||
-            (ariaControls && document.getElementById(ariaControls)) ||
-            (decodedId !== targetId && document.getElementById(decodedId)) ||
-            (encodedId !== targetId && document.getElementById(encodedId)) ||
-            hasNamedAnchor(targetId));
 
-        if (!targetExists) {
+        if (!inPageTargetExists($el, targetId)) {
           let isFauxButton = false;
           const foldedAccName = Utils.foldForMatching(accName);
           const matchedKeyword = Lang.list('POTENTIAL_UI_ELEMENTS').find((word) =>

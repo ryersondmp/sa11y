@@ -14,6 +14,9 @@ const defaultOptions = {
   linkIgnore: '',
   linkIgnoreSpan: '',
   linkIgnoreStrings: [],
+  // Called as (id, link) when the target of a same-page link is not on the page. Return true if
+  // the host knows it exists, e.g. an editor that does not print ids until the page is saved.
+  inPageTargetExists: null,
   paragraphIgnore: 'table p',
   ignoreContentOutsideRoots: false,
   ignoreByTest: {
@@ -70,6 +73,13 @@ const defaultOptions = {
   contrastAlgorithm: 'AA', // AA, AAA, APCA
 
   // Other plugins
+  // With 'listen', add results when `sa11y-custom-checks` fires, then dispatch `sa11y-resume`
+  // within `delayCustomCheck` ms. Later answers are ignored. If your checks are asynchronous,
+  // echo the run ID, so that an answer to an earlier check is ignored too:
+  //   document.addEventListener('sa11y-custom-checks', async ({ detail: { runId } }) => {
+  //     // ...
+  //     document.dispatchEvent(new CustomEvent('sa11y-resume', { detail: { runId } }));
+  //   });
   customChecks: false,
   formLabelsPlugin: true,
   embeddedContentPlugin: true,

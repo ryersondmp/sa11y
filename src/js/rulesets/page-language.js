@@ -90,7 +90,11 @@ export default async function checkPageLanguage() {
   const start = performance.now();
   // Hard return if neither page language checks are enabled or if feature not supported.
   if (!State.option.langOfPartsPlugin) return;
+  const { runId } = State;
   if (!(await getLanguageDetector())) return;
+  // A newer check may start during each await below. This one must then stop, or it would add its
+  // results to those of the newer check, and overwrite what that has cached.
+  if (State.runId !== runId) return;
   if (!State.option.langOfPartsCache) Utils.store.removeItem(STORAGE_KEY);
 
   // Check validity of declared page language.
@@ -172,6 +176,7 @@ export default async function checkPageLanguage() {
   // Run language detection using built-in AI.
   const detector = await getLanguageDetector();
   const detected = await detector.detect(pageText);
+  if (State.runId !== runId) return;
 
   // Identify the primary and secondary page languages.
   const detectedLangCode = primary(detected[0].detectedLanguage);
@@ -262,6 +267,7 @@ export default async function checkPageLanguage() {
 
       // Detect language sequentially
       const detectNode = await detector.detect(nodeText);
+      if (State.runId !== runId) return;
       const nodeLang = primary(detectNode[0].detectedLanguage);
       const nodeConfidence = detectNode[0].confidence;
 

@@ -1346,6 +1346,25 @@ test.describe('Sa11y Unit Tests', () => {
     }
   });
 
+  test('Duplicate ID results list every element sharing the id', async () => {
+    const results = await page.evaluate(() =>
+      window.sa11yCheckComplete.results
+        .filter((result) => result.test === 'DUPLICATE_ID')
+        .map(({ element, relatedElements }) => ({
+          isElement: element instanceof Element,
+          // The flagged element is never the first, which is the one references resolve to.
+          position: relatedElements?.indexOf(element) ?? -1,
+          sameId: relatedElements?.every((related) => related.id === element.id) ?? false,
+        })),
+    );
+    expect(results.length).toBeGreaterThan(0);
+    for (const { isElement, position, sameId } of results) {
+      expect(isElement).toBe(true);
+      expect(position).toBeGreaterThan(0);
+      expect(sameId).toBe(true);
+    }
+  });
+
   test('Duplicate ID within the Shadow DOM', async () => {
     const shadow = await page.evaluate(async () => {
       const shadowTest = document.querySelector('shadow-test-duplicate-id').shadowRoot;
@@ -1381,6 +1400,7 @@ test.describe('Sa11y Unit Tests', () => {
       'error-contrast-5',
       'error-contrast-6',
       'error-contrast-7',
+      'error-contrast-8',
     ];
     for (const id of ids) {
       const issue = await checkTooltip(page, id, 'enough contrast');
@@ -1389,7 +1409,12 @@ test.describe('Sa11y Unit Tests', () => {
   });
 
   test('Contrast warning', async () => {
-    const ids = ['warning-contrast', 'warning-contrast-2', 'warning-contrast-3'];
+    const ids = [
+      'warning-contrast',
+      'warning-contrast-2',
+      'warning-contrast-3',
+      'warning-contrast-4',
+    ];
     for (const id of ids) {
       const issue = await checkTooltip(page, id, 'contrast of this text is unknown');
       expect.soft(issue, id).toBe(true);
@@ -1405,6 +1430,7 @@ test.describe('Sa11y Unit Tests', () => {
       'nothing-contrast-7',
       'nothing-contrast-8',
       'nothing-contrast-9',
+      'nothing-contrast-10',
     ];
     for (const id of ids) {
       const issue = await noAnnotation(page, id);
@@ -1419,6 +1445,7 @@ test.describe('Sa11y Unit Tests', () => {
       'nothing-svg-3',
       'nothing-svg-4',
       'nothing-svg-5',
+      'nothing-svg-6',
     ];
     for (const id of ids) {
       const issue = await noAnnotation(page, id);
@@ -1437,7 +1464,16 @@ test.describe('Sa11y Unit Tests', () => {
   });
 
   test('SVG contrast fails', async () => {
-    const ids = ['error-svg-1', 'error-svg-2', 'error-svg-3', 'error-svg-4', 'error-svg-5'];
+    const ids = [
+      'error-svg-1',
+      'error-svg-2',
+      'error-svg-3',
+      'error-svg-4',
+      'error-svg-5',
+      'error-svg-6',
+      'error-svg-7',
+      'error-svg-8',
+    ];
     for (const id of ids) {
       const issue = await checkTooltip(page, id, 'Graphic does not have enough contrast');
       expect.soft(issue, id).toBe(true);
@@ -1446,12 +1482,8 @@ test.describe('Sa11y Unit Tests', () => {
 
   test('SVG general warnings', async () => {
     const ids = [
-      'warning-svg-1',
-      'warning-svg-2',
       'warning-svg-3',
       'warning-svg-4',
-      'warning-svg-5',
-      'warning-svg-6',
       'warning-svg-7',
       'warning-svg-8',
       'warning-svg-9',

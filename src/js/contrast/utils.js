@@ -2,6 +2,15 @@ import { APCAcontrast, alphaBlend, fontLookupAPCA, sRGBtoY } from './apca';
 import { convertToRGBA } from './convertColors';
 import * as Utils from '../utils/utils';
 
+// Browsers paint pages on white by default.
+const white = [255, 255, 255, 1];
+
+// Alpha from which a layer hides what is behind it. Below 1 to allow for rounding errors.
+const opaqueAlpha = 0.999;
+
+// Upper limit of gradient stop combinations to check for one element.
+const maxGradientPairs = 64;
+
 export function memoize(fn, keyResolver) {
   const cache = new Map();
   const memoized = (...args) => {
@@ -21,11 +30,11 @@ export function memoize(fn, keyResolver) {
   return memoized;
 }
 
-/* Clears all memoized caches and the DOM background cache. */
+/* Clears all memoized caches and the DOM background and opacity caches. */
 export function resetContrastCaches() {
   clearBackgroundCache();
+  opacityCache = new WeakMap();
   if (getLuminance.clear) getLuminance.clear();
-  if (getAPCAValue.clear) getAPCAValue.clear();
   if (calculateContrast.clear) calculateContrast.clear();
   if (suggestColorWCAG.clear) suggestColorWCAG.clear();
   if (suggestColorAPCA.clear) suggestColorAPCA.clear();
@@ -51,16 +60,19 @@ export function normalizeFontWeight(weight) {
   return weightMap[weight] || 400;
 }
 
-// Initialize the WeakMap outside the function to persist the cache across calls.
-let backgroundCache = new WeakMap();
-
 /**
- * Retrieves the background colour of an element by traversing up the DOM tree,
- * accounting for slotted content, shadow DOM boundaries, and utilizing a WeakMap cache.
- * @param {HTMLElement} $el - The DOM element from which to start searching for the background.
- * @param {Boolean} shadowDetection - Whether to traverse shadow DOM.
- * @returns {string|Array|Object} - The background color in RGBA format, or object if image.
+ * Get the column of a font weight in the APCA lookup table, which covers 100 to 900.
+ * @param {number} fontWeight - The numeric font weight (CSS allows 1 to 1000).
+ * @returns {number} - Index from 0 to 8.
  */
+export function getFontWeightIndex(fontWeight) {
+  return Math.min(Math.max(Math.floor(fontWeight / 100) - 1, 0), 8);
+}
+
+// Initialize the WeakMaps outside the functions to persist the caches across calls.
+let backgroundCache = new WeakMap();
+let opacityCache = new WeakMap();
+
 /**
  * Composite two translucent layers ("over" operator). Unlike alphaBlend, the
  * result keeps a combined alpha so further layers can still be stacked on top.
@@ -80,22 +92,102 @@ export function stackTranslucent(fg, bg) {
   return out;
 }
 
+/**
+ * Get the parent of a node in the flattened tree (crosses slot and shadow boundaries).
+ * @param {Node} node - The node to start from.
+ * @param {Boolean} shadowDetection - Whether to traverse shadow DOM.
+ * @returns {Node|null} - The visual parent.
+ */
+function getVisualParent(node, shadowDetection) {
+  if (!node) return null;
+  if (shadowDetection) {
+    if (node.assignedSlot) return node.assignedSlot;
+    // `instanceof ShadowRoot` is false across frames, so type + host.
+    if (node.nodeType === 11 && node.host) return node.host;
+  }
+  return node.parentElement || node.parentNode;
+}
+
+/**
+ * Whether an element is rendered in the top layer (modal dialogs and open popovers), where the
+ * opacity of its DOM ancestors does not apply.
+ */
+function isInTopLayer(node) {
+  const matches = (selector) => {
+    try {
+      return node.matches(selector);
+    } catch {
+      return false; // Selector not supported by this browser.
+    }
+  };
+  return (
+    (node.tagName === 'DIALOG' && matches(':modal')) ||
+    (node.hasAttribute('popover') && matches(':popover-open'))
+  );
+}
+
+/**
+ * Get an element's own opacity. Elements at 0 count as opaque: they are usually waiting to be
+ * revealed on scroll, and their content should be checked as it will appear.
+ */
+function getLayerOpacity(node) {
+  return parseFloat(Utils.getCachedStyle(node).opacity) || 1;
+}
+
+/**
+ * Get the opacity an element is painted with: its own, multiplied by that of every ancestor.
+ * @param {Element} $el - The element to check.
+ * @param {Boolean} shadowDetection - Whether to follow slotted content through its <slot>.
+ * Shadow roots always continue to their host, as its opacity and background still apply.
+ * @returns {number} - Opacity above 0 and up to 1.
+ */
+export function getEffectiveOpacity($el, shadowDetection) {
+  const path = [];
+  let opacity = 1;
+  let node = $el;
+  while (node && (node.nodeType === 1 || node.nodeType === 11)) {
+    if (node.nodeType === 11) {
+      node = node.host;
+      continue;
+    }
+    const cached = opacityCache.get(node);
+    if (cached !== undefined) {
+      opacity = cached;
+      break;
+    }
+    path.push(node);
+    if (isInTopLayer(node)) break;
+    node = getVisualParent(node, shadowDetection);
+  }
+
+  // Multiply from the outermost element inwards, caching every element passed on the way up.
+  for (let i = path.length - 1; i >= 0; i--) {
+    opacity *= getLayerOpacity(path[i]);
+    opacityCache.set(path[i], opacity);
+  }
+  return opacity;
+}
+
+/**
+ * Replace `currentcolor`, which browsers may keep in a computed gradient, with the actual colour.
+ */
+const resolveCurrentColor = (bgImage, styles) =>
+  bgImage.replace(/\bcurrentcolor\b/gi, () => styles.color);
+
+/**
+ * Retrieves the background colour of an element by traversing up the DOM tree,
+ * accounting for slotted content, shadow DOM boundaries, and utilizing a WeakMap cache.
+ * Does not account for opacity: use `resolveContrastColors` for the colours as painted.
+ * @param {HTMLElement} $el - The DOM element from which to start searching for the background.
+ * @param {Boolean} shadowDetection - Whether to follow slotted content through its <slot>.
+ * Shadow roots always continue to their host, as its opacity and background still apply.
+ * @returns {string|Array|Object} - The background color in RGBA format, or object if image.
+ */
 export function getBackground($el, shadowDetection) {
   // 1. Check if we've already calculated the background for this exact element
   if (backgroundCache.has($el)) {
     return backgroundCache.get($el);
   }
-
-  // Helper to traverse the flattened tree (crosses slot and shadow boundaries)
-  const getVisualParent = (node) => {
-    if (!node) return null;
-    if (shadowDetection) {
-      if (node.assignedSlot) return node.assignedSlot;
-      // `instanceof ShadowRoot` is false across frames, so type + host.
-      if (node.nodeType === 11 && node.host) return node.host;
-    }
-    return node.parentElement || node.parentNode;
-  };
 
   /**
    * Describe an element's background image/gradient. `base` is the opaque colour
@@ -114,18 +206,18 @@ export function getBackground($el, shadowDetection) {
         if (Array.isArray(behind)) base = behind;
       }
     }
-    return { type: 'image', value: bgImage, ...(base && { base }) };
+    return { type: 'image', value: resolveCurrentColor(bgImage, styles), ...(base && { base }) };
   };
 
   /**
    * Walk up from `fromEl` (exclusive) until an opaque background colour or a
    * background image is found. `stacked` holds already composited translucent
    * layers below `fromEl` (or null).
-   * @returns {Array|Object|string} Opaque [r, g, b], image descriptor or 'unsupported'.
+   * @returns {Array|Object|string} Opaque [r, g, b, a], image descriptor or 'unsupported'.
    */
   const resolveAbove = (fromEl, stacked) => {
     let layers = stacked;
-    let parentEl = getVisualParent(fromEl);
+    let parentEl = getVisualParent(fromEl, shadowDetection);
 
     while (parentEl && (parentEl.nodeType === 1 || parentEl.nodeType === 11)) {
       if (parentEl.nodeType === 11 && parentEl.host) {
@@ -158,15 +250,15 @@ export function getBackground($el, shadowDetection) {
       if (parentEl.tagName === 'HTML') break;
 
       // Move up the flattened DOM tree.
-      parentEl = getVisualParent(parentEl);
+      parentEl = getVisualParent(parentEl, shadowDetection);
     }
 
     // Reached the HTML tag without an opaque background: default to white.
-    return layers ? alphaBlend(layers, [255, 255, 255]) : [255, 255, 255];
+    return layers ? alphaBlend(layers, white) : white;
   };
 
   let targetEl = $el;
-  let finalBackground = [255, 255, 255]; // Default fallback to white
+  let finalBackground = white; // Default fallback to white
 
   // Elements passed on the way up. Each one's background is the same as the element the walk
   // stops at (they are transparent, or it is the element itself), so all of them are cached
@@ -203,7 +295,12 @@ export function getBackground($el, shadowDetection) {
     // Element has background colour.
     const bgColor = convertToRGBA(styles.backgroundColor);
 
-    if (bgColor[3] !== 0 && bgColor !== 'transparent') {
+    if (bgColor === 'unsupported') {
+      finalBackground = bgColor;
+      break;
+    }
+
+    if (bgColor[3] !== 0) {
       // Translucent background colour: composite onto what lies behind it.
       if (bgColor[3] < 1) {
         finalBackground = resolveAbove(targetEl, bgColor);
@@ -217,12 +314,12 @@ export function getBackground($el, shadowDetection) {
 
     // Default to white if we reach the HTML tag.
     if (targetEl.tagName === 'HTML') {
-      finalBackground = [255, 255, 255];
+      finalBackground = white;
       break;
     }
 
     // Move up the flattened DOM tree instead of just parentNode.
-    targetEl = getVisualParent(targetEl);
+    targetEl = getVisualParent(targetEl, shadowDetection);
   }
 
   // 2. Cache the result for the element and every element passed on the way up.
@@ -233,6 +330,118 @@ export function getBackground($el, shadowDetection) {
 // Garbage collection.
 export function clearBackgroundCache() {
   backgroundCache = new WeakMap();
+}
+
+/**
+ * Pair the text colour with every colour of a gradient background.
+ * @param {number[]} color - Text colour in [R,G,B,A] format.
+ * @param {Object} image - Image background returned by `getBackground`.
+ * @returns {Array|null} - `{ color, background }` for each stop, or null if a colour is unknown.
+ */
+function getGradientPairs(color, image) {
+  const stops = extractColorFromString(image.value);
+  if (!stops) return null;
+
+  const pairs = [];
+  for (const stop of stops) {
+    // A translucent stop shows what is behind it, so that has to be known.
+    if (stop[3] < 1 && !image.base) return null;
+    let background = stop[3] < 1 ? alphaBlend([...stop], image.base) : stop;
+    if (image.overlay) background = alphaBlend([...image.overlay], background);
+    pairs.push({ color, background });
+  }
+  return pairs;
+}
+
+/**
+ * Composite text and background separately through every ancestor, applying the opacity of each.
+ * Opacity fades an element as a group, so text and its background blend into whatever is behind
+ * the faded element, not into each other.
+ * @returns {Object} - See `resolveContrastColors`.
+ */
+function compositeWithOpacity($el, color, opacity, shadowDetection) {
+  // One entry, or one per combination of gradient stops. Null once a colour is unknown.
+  let layers = [{ color, background: [0, 0, 0, 0] }];
+  let image = null;
+  let inTopLayer = false;
+
+  let node = $el;
+  while (node && (node.nodeType === 1 || node.nodeType === 11)) {
+    if (node.nodeType === 11) {
+      node = node.host;
+      continue;
+    }
+    const styles = Utils.getCachedStyle(node);
+
+    // Backgrounds behind an opaque layer are not visible.
+    if (layers?.some((layer) => layer.background[3] < opaqueAlpha)) {
+      const paintBehind = (paints) => {
+        layers = layers.flatMap((layer) =>
+          paints.map((paint) => ({
+            color: stackTranslucent(layer.color, paint),
+            background: stackTranslucent(layer.background, paint),
+          })),
+        );
+      };
+
+      const bgImage = styles.backgroundImage;
+      if (bgImage && bgImage !== 'none') {
+        const value = resolveCurrentColor(bgImage, styles);
+        // Prefer reporting a picture over a gradient, as it always needs manual review.
+        if (!image || value.includes('url(')) image = { type: 'image', value };
+        const stops = value.includes('url(') ? null : extractColorFromString(value);
+        if (stops && stops.length * layers.length <= maxGradientPairs) paintBehind(stops);
+        else layers = null;
+      }
+
+      const bgColor = convertToRGBA(styles.backgroundColor);
+      if (bgColor === 'unsupported') return { color, background: bgColor, opacity };
+      if (layers && bgColor[3] > 0) paintBehind([bgColor]);
+    }
+
+    const layerOpacity = inTopLayer ? 1 : getLayerOpacity(node);
+    if (layers && layerOpacity < 1) {
+      const fade = ([r, g, b, a]) => [r, g, b, a * layerOpacity];
+      layers = layers.map((layer) => ({
+        color: fade(layer.color),
+        background: fade(layer.background),
+      }));
+    }
+
+    inTopLayer ||= isInTopLayer(node);
+    node = getVisualParent(node, shadowDetection);
+  }
+
+  const pairs = layers?.map((layer) => ({
+    color: alphaBlend([...layer.color], white).slice(0, 4),
+    background: alphaBlend([...layer.background], white).slice(0, 4),
+  }));
+  if (image) return { color, background: image, opacity, pairs: pairs || null };
+  return { ...pairs[0], opacity };
+}
+
+/**
+ * Get an element's text and background colours as painted, including translucent layers,
+ * gradients, and the opacity of the element and its ancestors.
+ * @param {Element} $el - The element to check.
+ * @param {number[]|string} color - Its text colour from `convertToRGBA`, without its opacity.
+ * @param {Boolean} shadowDetection - Whether to follow slotted content through its <slot>.
+ * Shadow roots always continue to their host, as its opacity and background still apply.
+ * @returns {{ color, background, opacity: number, pairs: (Array|null|undefined) }} - Colours and
+ * effective opacity. Colours are 'unsupported' if unknown. If `background` is an image, `pairs`
+ * has the `{ color, background }` to check for every gradient stop, or null if unknown.
+ */
+export function resolveContrastColors($el, color, shadowDetection) {
+  const opacity = getEffectiveOpacity($el, shadowDetection);
+  if (opacity < 1 && color !== 'unsupported') {
+    return compositeWithOpacity($el, color, opacity, shadowDetection);
+  }
+
+  const background = getBackground($el, shadowDetection);
+  if (background.type !== 'image' || color === 'unsupported') {
+    return { color, background, opacity };
+  }
+  return { color, background, opacity, pairs: getGradientPairs(color, background) };
 }
 
 /**
@@ -259,16 +468,9 @@ export const getLuminance = memoize(
  * @param {number[]} bg - Background color in `[R, G, B, A]` format.
  * @returns {{ ratio: number, blendedColor: number[] }} Computed APCA value & alpha-blended foreground.
  */
-export const getAPCAValue = memoize(
-  function getAPCAValue(color, bg) {
-    const blendedColor = alphaBlend(color, bg).slice(0, 4);
-    const foreground = sRGBtoY(blendedColor);
-    const background = sRGBtoY(bg);
-    const ratio = APCAcontrast(foreground, background);
-    return { ratio, blendedColor };
-  },
-  (color, bg) => `${color.join(',')}|${bg.join(',')}`,
-);
+export function getAPCAValue(color, bg) {
+  return calculateContrast(color, bg, 'APCA');
+}
 
 /**
  * Get WCAG 2.0 contrast ratio from luminance value.
@@ -475,7 +677,7 @@ const getOptimalAPCACombo = (background, fontWeight) => {
   const suggestedColor = isDarkBetter ? [0, 0, 0, 1] : [255, 255, 255, 1];
   const bestContrastRatio = isDarkBetter ? contrastWithDark.ratio : contrastWithLight.ratio;
   const newFontLookup = fontLookupAPCA(bestContrastRatio).slice(1);
-  const size = Math.ceil(newFontLookup[Math.floor(fontWeight / 100) - 1]);
+  const size = Math.ceil(newFontLookup[getFontWeightIndex(fontWeight)]);
   return { suggestedColor, size };
 };
 
@@ -505,16 +707,11 @@ export const suggestColorAPCA = memoize(
     let lastValidColor = null;
 
     let fontLookup;
-    let fontWeightIndex;
     let minimumSizeRequired;
 
     const passesText = () => {
       fontLookup = fontLookupAPCA(ratio).slice(1);
-      fontWeightIndex = Math.min(
-        Math.max(Math.floor(fontWeight / 100) - 1, 0),
-        fontLookup.length - 1,
-      );
-      minimumSizeRequired = fontLookup[fontWeightIndex];
+      minimumSizeRequired = fontLookup[getFontWeightIndex(fontWeight)];
       return (
         minimumSizeRequired <= fontSize &&
         minimumSizeRequired !== 999 &&
@@ -670,8 +867,7 @@ export function apcaAlgorithm(
   const fontLookup = fontLookupAPCA(ratio).slice(1);
 
   // Get minimum font size based on weight.
-  const fontWeightIndex = Math.floor(fontWeight / 100) - 1;
-  const minFontSize = fontLookup[fontWeightIndex];
+  const minFontSize = fontLookup[getFontWeightIndex(fontWeight)];
 
   if (fontSize < minFontSize) {
     return {
@@ -712,24 +908,29 @@ export function checkElementContrast(
   return algorithm($el, color, background, fontSize, fontWeight, opacity, contrastAlgorithm);
 }
 
-/**
- * Extracts and normalizes all valid CSS color values found in a string.
- * @param {String} cssValue Usually from `background-image:`
- * @returns {Array} Returns array of RGB-converted colours.
- */
+const urlPattern = /url\((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^)]*)\)/gi;
+// Hex, colour functions (with up to two levels of nested parentheses), and words that may be names.
 const colorTokenPattern =
-  /#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|\b(?:rgb|hsl|lab|lch|oklab|oklch)a?\([^)]+\)|\b[a-z]+\b/gi;
+  /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|\b[a-z]+\b/gi;
+
+/**
+ * Extracts and normalizes all CSS color values found in a string.
+ * @param {String} cssValue Usually from `background-image:`
+ * @returns {Array|null} Returns array of RGB-converted colours, or null if any colour is not
+ * supported or there are none (e.g. a picture).
+ */
 export const extractColorFromString = memoize(
   function extractColorFromString(cssValue) {
-    const tokens = cssValue.match(colorTokenPattern);
-    if (!tokens) return [];
+    // File names can contain colour names.
+    const tokens = cssValue.replace(urlPattern, '').match(colorTokenPattern) || [];
     const colors = [];
     for (const token of tokens) {
       if (/^[a-z]+$/i.test(token) && !CSS.supports('color', token)) continue;
       const color = convertToRGBA(token);
-      if (color) colors.push(color);
+      if (color === 'unsupported') return null;
+      colors.push(color);
     }
-    return colors;
+    return colors.length ? colors : null;
   },
   (cssValue) => cssValue,
 );
