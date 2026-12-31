@@ -108,12 +108,15 @@ export async function resetAll(restartPanel = true) {
     Constants.Panel.status.removeChild(Constants.Panel.status.firstChild);
   }
 
-  // Remove data attribute from shadow root elements.
-  document.querySelectorAll('[data-sa11y-has-shadow-root]').forEach((el) => {
-    el.shadowRoot.querySelectorAll('style.sa11y-css-utilities').forEach((style) => {
-      style.remove();
+  // Remove data attribute from shadow root elements, including those in fixed roots in iframes.
+  const scopes = [document, State.option.fixedRoots].flat().filter(Boolean);
+  scopes.forEach((scope) => {
+    scope.querySelectorAll('[data-sa11y-has-shadow-root]').forEach((el) => {
+      el.shadowRoot?.querySelectorAll('style.sa11y-css-utilities').forEach((style) => {
+        style.remove();
+      });
+      el.removeAttribute('data-sa11y-has-shadow-root');
     });
-    el.removeAttribute('data-sa11y-has-shadow-root');
   });
 
   if (restartPanel) {
