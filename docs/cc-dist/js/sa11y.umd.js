@@ -1902,23 +1902,25 @@
     }
   };
   function findShadowComponents() {
-    if (State.option.autoDetectShadowComponents) {
-      const ignore = Constants.Exclusions.Sa11yElements;
-      const root = document.querySelector(State.option.checkRoot);
-      const search = root ? Array.from(root.querySelectorAll(`*:not(${ignore})`)) : Array.from(document.body.querySelectorAll(`*:not(${ignore})`));
-      search.forEach((component) => {
-        if (component.shadowRoot && component.shadowRoot.mode === "open") {
-          component.setAttribute("data-sa11y-has-shadow-root", "");
-          addStyleUtilities(component);
-        }
-      });
-    } else if (State.option.shadowComponents) {
-      const providedShadow = document.querySelectorAll(State.option.shadowComponents);
-      providedShadow.forEach((component) => {
+    const { autoDetectShadowComponents, shadowComponents, fixedRoots } = State.option;
+    if (!autoDetectShadowComponents && !shadowComponents) return;
+    const roots = [Constants.Root.areaToCheck].flat().filter(Boolean);
+    let scopes;
+    if (autoDetectShadowComponents) {
+      scopes = roots.length ? roots : [document.body];
+    } else {
+      scopes = [document, fixedRoots].flat().filter(Boolean);
+    }
+    const ignore = [...Constants.Exclusions.Container, ...Constants.Exclusions.Sa11yElements];
+    const hosts = autoDetectShadowComponents ? "*" : `:is(${shadowComponents})`;
+    const selector = `${hosts}:not(${ignore.join(", ")})`;
+    scopes.forEach((scope) => {
+      scope.querySelectorAll(selector).forEach((component) => {
+        if (!component.shadowRoot) return;
         component.setAttribute("data-sa11y-has-shadow-root", "");
         addStyleUtilities(component);
       });
-    }
+    });
   }
   const Elements = (function myElements() {
     const Found = {};
@@ -3590,11 +3592,14 @@ ${filteredObjects.map((obj) => headers.map((header) => obj[header] ?? '""').join
     while (Constants.Panel.status.firstChild) {
       Constants.Panel.status.removeChild(Constants.Panel.status.firstChild);
     }
-    document.querySelectorAll("[data-sa11y-has-shadow-root]").forEach((el2) => {
-      el2.shadowRoot.querySelectorAll("style.sa11y-css-utilities").forEach((style) => {
-        style.remove();
+    const scopes = [document, State.option.fixedRoots].flat().filter(Boolean);
+    scopes.forEach((scope) => {
+      scope.querySelectorAll("[data-sa11y-has-shadow-root]").forEach((el2) => {
+        el2.shadowRoot?.querySelectorAll("style.sa11y-css-utilities").forEach((style) => {
+          style.remove();
+        });
+        el2.removeAttribute("data-sa11y-has-shadow-root");
       });
-      el2.removeAttribute("data-sa11y-has-shadow-root");
     });
     if (restartPanel) {
       Constants.Panel.panel.classList.remove("active");
